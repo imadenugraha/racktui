@@ -81,7 +81,7 @@ Tambahkan GitHub Actions workflow untuk security advisory yang menjalankan audit
 - A good test verifies the advisory gate's external contract: given a lockfile and advisory database/tool state, the gate exits/passes/fails with the right summary/annotations and distinct failure classes; it does not test internal implementation details of YAML or script structure unnecessarily.
 - Highest feasible seam is the workflow's audit entry point (a single command/job step) invoked locally and by GitHub Actions. Tests exercise that entry point with controlled inputs rather than mocking internal functions:
   - clean lockfile with no advisories passes with exit 0 and a clean summary;
-  - lockfile fixture containing a known vulnerable crate/version fails with a non-vulnerability exit code and reports advisory ID/crate/patched version;
+  - lockfile fixture containing a known vulnerable crate/version fails with the vulnerability exit code (distinct from the infrastructure exit code) and reports advisory ID/crate/patched version;
   - ignored advisory entry is reported as ignored and passes only under the documented policy;
   - unavailable/corrupt advisory database fails closed with the infrastructure exit code, distinct from vulnerability failure;
   - tool output containing warnings reports them without treating them as vulnerabilities under the chosen policy.
