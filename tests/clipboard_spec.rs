@@ -1,0 +1,624 @@
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use racktui::app::{App, MainState, Mode, Unlocked};
+use racktui::clipboard::{
+    AUTO_CLEAR_AFTER, ClipboardBackend, ClipboardService, Clock, Osc52Backend,
+};
+use racktui::crypto::create_vault;
+use racktui::model::{Host, SshKeyRecord, VaultData};
+use racktui::storage::{Config, Paths};
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+struct FakeClock {
+    base: Instant,
+    elapsed: Arc<Mutex<Duration>>,
+}
+
+impl FakeClock {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            elapsed: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        let mut elapsed = self.elapsed.lock().unwrap();
+        *elapsed += by;
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        self.base + *self.elapsed.lock().unwrap()
+    }
+}
+
+struct FakeBackend {
+    name: &'static str,
+    available: AtomicBool,
+    fail_write: AtomicBool,
+    fail_clear: AtomicBool,
+    hang_write: Mutex<Option<Duration>>,
+    writes: Mutex<Vec<String>>,
+    clears: AtomicUsize,
+}
+
+impl FakeBackend {
+    fn available(name: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            available: AtomicBool::new(true),
+            fail_write: AtomicBool::new(false),
+            fail_clear: AtomicBool::new(false),
+            hang_write: Mutex::new(None),
+            writes: Mutex::new(Vec::new()),
+            clears: AtomicUsize::new(0),
+        })
+    }
+
+    fn unavailable(name: &'static str) -> Arc<Self> {
+        let backend = Self::available(name);
+        backend.available.store(false, Ordering::SeqCst);
+        backend
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    fn clear_count(&self) -> usize {
+        self.clears.load(Ordering::SeqCst)
+    }
+
+    fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+
+    fn set_fail_write(&self, fail: bool) {
+        self.fail_write.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_hang_write(&self, hang: Option<Duration>) {
+        *self.hang_write.lock().unwrap() = hang;
+    }
+}
+
+impl ClipboardBackend for FakeBackend {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn is_available(&self) -> bool {
+        self.available.load(Ordering::SeqCst)
+    }
+
+    fn write(&self, text: &str) -> Result<(), String> {
+        if let Some(delay) = *self.hang_write.lock().unwrap() {
+            std::thread::sleep(delay);
+        }
+        if self.fail_write.load(Ordering::SeqCst) {
+            return Err("write failed".into());
+        }
+        self.writes.lock().unwrap().push(text.to_owned());
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.clears.fetch_add(1, Ordering::SeqCst);
+        if self.fail_clear.load(Ordering::SeqCst) {
+            return Err("clear failed".into());
+        }
+        Ok(())
+    }
+}
+
+fn backend(backend: &Arc<FakeBackend>) -> Arc<dyn ClipboardBackend> {
+    backend.clone()
+}
+
+fn make_service(backends: Vec<Arc<dyn ClipboardBackend>>, clock: &FakeClock) -> ClipboardService {
+    ClipboardService::new(backends, Box::new(clock.clone()))
+}
+
+#[test]
+fn copy_writes_every_available_backend_and_arms_120s_deadline() {
+    let clock = FakeClock::new();
+    let wayland = FakeBackend::available("wayland");
+    let x11 = FakeBackend::available("x11");
+    let osc52 = FakeBackend::available("osc52");
+    let missing = FakeBackend::unavailable("missing");
+    let mut service = make_service(
+        vec![
+            backend(&wayland),
+            backend(&x11),
+            backend(&osc52),
+            backend(&missing),
+        ],
+        &clock,
+    );
+
+    service.copy("s3cret-payload").unwrap();
+
+    assert_eq!(AUTO_CLEAR_AFTER, Duration::from_secs(120));
+    for b in [&wayland, &x11, &osc52] {
+        assert_eq!(b.writes(), vec!["s3cret-payload".to_string()]);
+    }
+    assert!(missing.writes().is_empty());
+    assert!(service.has_active_copy());
+}
+
+#[test]
+fn content_stays_until_120s_then_clears_at_exactly_120s() {
+    let clock = FakeClock::new();
+    let wayland = FakeBackend::available("wayland");
+    let osc52 = FakeBackend::available("osc52");
+    let mut service = make_service(vec![backend(&wayland), backend(&osc52)], &clock);
+
+    service.copy("s3cret-payload").unwrap();
+
+    clock.advance(Duration::from_secs(119));
+    assert!(!service.poll_expiry());
+    assert_eq!(wayland.clear_count(), 0);
+    assert_eq!(osc52.clear_count(), 0);
+    assert!(service.has_active_copy());
+
+    clock.advance(Duration::from_secs(1));
+    assert!(service.poll_expiry());
+    assert_eq!(wayland.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 1);
+    assert!(!service.has_active_copy());
+
+    assert!(!service.poll_expiry());
+    assert_eq!(wayland.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 1);
+}
+
+#[test]
+fn repeated_copy_updates_backends_clears_stale_ones_and_resets_deadline() {
+    let clock = FakeClock::new();
+    let wayland = FakeBackend::available("wayland");
+    let osc52 = FakeBackend::available("osc52");
+    let mut service = make_service(vec![backend(&wayland), backend(&osc52)], &clock);
+
+    service.copy("first-secret").unwrap();
+    clock.advance(Duration::from_secs(100));
+
+    wayland.set_available(false);
+    service.copy("second-secret").unwrap();
+
+    assert_eq!(wayland.writes(), vec!["first-secret".to_string()]);
+    assert_eq!(
+        osc52.writes(),
+        vec!["first-secret".to_string(), "second-secret".to_string()]
+    );
+    assert_eq!(wayland.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 0);
+
+    clock.advance(Duration::from_secs(119));
+    assert!(!service.poll_expiry());
+    assert_eq!(osc52.clear_count(), 0);
+
+    clock.advance(Duration::from_secs(1));
+    assert!(service.poll_expiry());
+    assert_eq!(wayland.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 1);
+}
+
+#[test]
+fn hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline() {
+    let clock = FakeClock::new();
+    let hung = FakeBackend::available("hung");
+    hung.set_hang_write(Some(Duration::from_millis(800)));
+    let failing = FakeBackend::available("failing");
+    failing.set_fail_write(true);
+    let mut service = ClipboardService::new(
+        vec![backend(&hung), backend(&failing)],
+        Box::new(clock.clone()),
+    )
+    .with_timeout(Duration::from_millis(40));
+
+    let started = Instant::now();
+    let result = service.copy("hung-secret");
+    let elapsed = started.elapsed();
+
+    assert!(result.is_err());
+    assert!(elapsed < Duration::from_millis(300), "elapsed: {elapsed:?}");
+    assert!(!service.has_active_copy());
+    clock.advance(Duration::from_secs(120));
+    assert!(!service.poll_expiry());
+    assert_eq!(hung.clear_count(), 0);
+    assert_eq!(failing.clear_count(), 0);
+}
+
+#[test]
+fn hung_backend_does_not_prevent_other_backend_from_accepting_copy() {
+    let clock = FakeClock::new();
+    let hung = FakeBackend::available("hung");
+    hung.set_hang_write(Some(Duration::from_millis(800)));
+    let good = FakeBackend::available("good");
+    let mut service = ClipboardService::new(
+        vec![backend(&hung), backend(&good)],
+        Box::new(clock.clone()),
+    )
+    .with_timeout(Duration::from_millis(40));
+
+    let started = Instant::now();
+    service.copy("secret").unwrap();
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert_eq!(good.writes(), vec!["secret".to_string()]);
+    assert_eq!(hung.clear_count(), 0);
+
+    clock.advance(Duration::from_secs(120));
+    assert!(service.poll_expiry());
+    assert_eq!(good.clear_count(), 1);
+    assert_eq!(hung.clear_count(), 0);
+}
+
+struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn system_service_constructs_without_requiring_clipboard_tools() {
+    let service = ClipboardService::system();
+    assert!(!service.has_active_copy());
+}
+
+#[test]
+fn osc52_writes_valid_base64_escape_and_empty_clear_escape() {
+    let clock = FakeClock::new();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let osc52 = Arc::new(Osc52Backend::new(CaptureWriter(output.clone())));
+    let mut service = make_service(vec![osc52], &clock);
+
+    service.copy("hello").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.lock().unwrap()),
+        "\x1b]52;c;aGVsbG8=\x07"
+    );
+
+    output.lock().unwrap().clear();
+    clock.advance(Duration::from_secs(120));
+    assert!(service.poll_expiry());
+    assert_eq!(
+        String::from_utf8_lossy(&output.lock().unwrap()),
+        "\x1b]52;c;\x07"
+    );
+}
+
+#[test]
+fn fallback_combinations_cover_native_and_osc52() {
+    let clock = FakeClock::new();
+    let native = FakeBackend::unavailable("native");
+    let osc52 = FakeBackend::available("osc52");
+    let mut service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+    service.copy("via-osc52").unwrap();
+    assert!(native.writes().is_empty());
+    assert_eq!(osc52.writes(), vec!["via-osc52".to_string()]);
+    clock.advance(Duration::from_secs(120));
+    assert!(service.poll_expiry());
+    assert_eq!(native.clear_count(), 0);
+    assert_eq!(osc52.clear_count(), 1);
+
+    let clock = FakeClock::new();
+    let native = FakeBackend::available("native");
+    let osc52 = FakeBackend::unavailable("osc52");
+    let mut service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+    service.copy("via-native").unwrap();
+    assert_eq!(native.writes(), vec!["via-native".to_string()]);
+    assert!(osc52.writes().is_empty());
+    clock.advance(Duration::from_secs(120));
+    assert!(service.poll_expiry());
+    assert_eq!(native.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 0);
+}
+
+#[test]
+fn all_backends_failing_returns_error_and_arms_no_deadline() {
+    let clock = FakeClock::new();
+    let native = FakeBackend::available("native");
+    native.set_fail_write(true);
+    let osc52 = FakeBackend::available("osc52");
+    osc52.set_fail_write(true);
+    let mut service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+
+    let err = service.copy("top-secret-value").unwrap_err();
+    assert!(!service.has_active_copy());
+    let text = err.to_string();
+    assert!(!text.contains("top-secret-value"));
+    assert!(!format!("{err:?}").contains("top-secret-value"));
+    assert!(text.contains("failed"));
+
+    clock.advance(Duration::from_secs(120));
+    assert!(!service.poll_expiry());
+    assert_eq!(native.clear_count(), 0);
+    assert_eq!(osc52.clear_count(), 0);
+}
+
+#[test]
+fn clear_targets_only_backends_that_accepted_and_is_idempotent() {
+    let clock = FakeClock::new();
+    let native = FakeBackend::available("native");
+    let osc52 = FakeBackend::available("osc52");
+    osc52.set_fail_write(true);
+    let mut service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+
+    service.clear();
+    assert_eq!(native.clear_count(), 0);
+    assert_eq!(osc52.clear_count(), 0);
+
+    service.copy("mixed-secret").unwrap();
+    assert_eq!(native.clear_count(), 0);
+    assert_eq!(osc52.clear_count(), 0);
+
+    service.clear();
+    assert_eq!(native.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 0);
+    assert!(!service.has_active_copy());
+
+    service.clear();
+    assert_eq!(native.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 0);
+
+    clock.advance(Duration::from_secs(120));
+    assert!(!service.poll_expiry());
+    assert_eq!(native.clear_count(), 1);
+}
+
+#[test]
+fn both_native_and_osc52_are_cleared_at_deadline() {
+    let clock = FakeClock::new();
+    let native = FakeBackend::available("native");
+    let osc52 = FakeBackend::available("osc52");
+    let mut service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+
+    service.copy("mixed-ok").unwrap();
+    clock.advance(Duration::from_secs(120));
+    assert!(service.poll_expiry());
+    assert_eq!(native.clear_count(), 1);
+    assert_eq!(osc52.clear_count(), 1);
+}
+
+#[test]
+fn failed_repeated_copy_clears_old_value_and_disarms_deadline() {
+    let clock = FakeClock::new();
+    let backend_a = FakeBackend::available("a");
+    let mut service = make_service(vec![backend(&backend_a)], &clock);
+    service.copy("old-secret").unwrap();
+
+    backend_a.set_fail_write(true);
+    let err = service.copy("new-secret").unwrap_err();
+    assert!(!err.to_string().contains("secret"));
+    assert_eq!(backend_a.clear_count(), 1);
+    assert!(!service.has_active_copy());
+
+    clock.advance(Duration::from_secs(120));
+    assert!(!service.poll_expiry());
+    assert_eq!(backend_a.clear_count(), 1);
+}
+
+const HOST_SECRET: &str = "host-password-secret";
+const PUBLIC_SECRET: &str = "public-key-secret";
+const PRIVATE_SECRET: &str = "private-key-secret";
+
+struct AppHarness {
+    base: PathBuf,
+    app: App,
+    clock: FakeClock,
+    native: Arc<FakeBackend>,
+    osc52: Arc<FakeBackend>,
+    _rx: mpsc::UnboundedReceiver<racktui::ui_events::AppEvent>,
+}
+
+impl AppHarness {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "racktui-clipboard-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let paths = Paths {
+            config_dir: base.join("config"),
+            data_dir: base.join("data"),
+        };
+        paths.ensure_dirs().unwrap();
+
+        let clock = FakeClock::new();
+        let native = FakeBackend::available("wayland");
+        let osc52 = FakeBackend::available("osc52");
+        let service = make_service(vec![backend(&native), backend(&osc52)], &clock);
+        let config = Config {
+            auto_lock_secs: 0,
+            ..Config::default()
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut app = App::with_clipboard(paths, config, tx, service);
+
+        let mut data = VaultData::default();
+        let mut host = Host::new("host-one".into());
+        host.password = Some(HOST_SECRET.into());
+        data.hosts.push(host);
+        data.keys.push(SshKeyRecord {
+            id: "key-1".into(),
+            name: "key-one".into(),
+            algorithm: "ed25519".into(),
+            private_key: PRIVATE_SECRET.into(),
+            public_key: PUBLIC_SECRET.into(),
+            passphrase: None,
+        });
+        let (envelope, key, _codes) = create_vault(&data, "correct horse battery").unwrap();
+        let bytes = envelope.to_bytes().unwrap();
+        std::fs::write(app.paths.vault(), bytes).unwrap();
+        app.enter_main(Unlocked {
+            envelope,
+            key,
+            data,
+            status: None,
+        });
+
+        Self {
+            base,
+            app,
+            clock,
+            native,
+            osc52,
+            _rx: rx,
+        }
+    }
+
+    fn press(&mut self, code: KeyCode) {
+        self.app
+            .handle_input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    fn main_state(&self) -> &MainState {
+        match &self.app.mode {
+            Mode::Main(main) => main,
+            _ => panic!("expected main mode"),
+        }
+    }
+
+    fn last_write(&self, backend: &FakeBackend) -> String {
+        backend.writes().last().cloned().unwrap_or_default()
+    }
+}
+
+impl Drop for AppHarness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[test]
+fn host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status() {
+    let mut h = AppHarness::new();
+
+    h.press(KeyCode::Char('y'));
+    assert_eq!(h.last_write(&h.native), HOST_SECRET);
+    assert_eq!(h.last_write(&h.osc52), HOST_SECRET);
+    let status = h.main_state().status.clone();
+    assert!(status.contains("copied"));
+    assert!(status.contains("2 minutes"));
+    assert!(!status.contains(HOST_SECRET));
+    assert!(!h.main_state().status_error);
+
+    h.press(KeyCode::Char('2'));
+    h.press(KeyCode::Char('c'));
+    assert_eq!(h.last_write(&h.native), PUBLIC_SECRET);
+    assert_eq!(h.last_write(&h.osc52), PUBLIC_SECRET);
+    let status = h.main_state().status.clone();
+    assert!(status.contains("copied"));
+    assert!(status.contains("2 minutes"));
+    assert!(!status.contains(PUBLIC_SECRET));
+    assert!(!h.main_state().status_error);
+
+    h.press(KeyCode::Char('y'));
+    assert_eq!(h.last_write(&h.native), PRIVATE_SECRET);
+    assert_eq!(h.last_write(&h.osc52), PRIVATE_SECRET);
+    let status = h.main_state().status.clone();
+    assert!(status.contains("copied"));
+    assert!(status.contains("2 minutes"));
+    assert!(!status.contains(PRIVATE_SECRET));
+    assert!(!h.main_state().status_error);
+}
+
+#[test]
+fn app_tick_auto_clears_at_120s_across_module_switch_even_with_auto_lock_disabled() {
+    let mut h = AppHarness::new();
+    h.press(KeyCode::Char('y'));
+    h.press(KeyCode::Char('2'));
+
+    h.clock.advance(Duration::from_secs(119));
+    h.app.on_tick();
+    assert_eq!(h.native.clear_count(), 0);
+    assert_eq!(h.osc52.clear_count(), 0);
+    assert!(!h.main_state().status.contains("cleared"));
+
+    h.clock.advance(Duration::from_secs(1));
+    h.app.on_tick();
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+    let status = h.main_state().status.clone();
+    assert!(status.contains("cleared"));
+    assert!(!status.contains(HOST_SECRET));
+    assert!(matches!(h.app.mode, Mode::Main(_)));
+}
+
+#[test]
+fn copy_failure_shows_non_secret_error_and_arms_no_deadline() {
+    let mut h = AppHarness::new();
+    h.native.set_fail_write(true);
+    h.osc52.set_fail_write(true);
+
+    h.press(KeyCode::Char('y'));
+    let status = h.main_state().status.clone();
+    assert!(h.main_state().status_error);
+    assert!(status.contains("failed"));
+    assert!(!status.contains(HOST_SECRET));
+
+    h.clock.advance(Duration::from_secs(120));
+    h.app.on_tick();
+    assert_eq!(h.native.clear_count(), 0);
+    assert_eq!(h.osc52.clear_count(), 0);
+}
+
+#[test]
+fn lock_clears_clipboard_immediately_and_cancels_pending_deadline() {
+    let mut h = AppHarness::new();
+    h.press(KeyCode::Char('y'));
+    h.clock.advance(Duration::from_secs(30));
+
+    h.app.handle_input(Event::Key(KeyEvent::new(
+        KeyCode::Char('l'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(matches!(h.app.mode, Mode::Lock(_)));
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+
+    h.clock.advance(Duration::from_secs(120));
+    h.app.on_tick();
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+}
+
+#[test]
+fn quit_clears_clipboard_immediately_and_cancels_pending_deadline() {
+    let mut h = AppHarness::new();
+    h.press(KeyCode::Char('2'));
+    h.press(KeyCode::Char('y'));
+    h.clock.advance(Duration::from_secs(30));
+
+    h.press(KeyCode::Char('q'));
+    assert!(h.app.should_quit);
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+    h.app.shutdown();
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+
+    h.clock.advance(Duration::from_secs(120));
+    h.app.on_tick();
+    assert_eq!(h.native.clear_count(), 1);
+    assert_eq!(h.osc52.clear_count(), 1);
+}

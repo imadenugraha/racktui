@@ -24,6 +24,7 @@ Spec-Driven Development rule for this repository:
 | Storage | `racktui::storage` | Atomic writes, `0600` permissions, backups, config, single-instance lock | Encryption correctness |
 | Domain | `racktui::domain` | Host filtering, tag/port parsing, known-host verdicts, tunnel rules | Rendering, network I/O |
 | SSH/SFTP boundary | `racktui::ssh`, `sftp`, `tunnel` | Auth, host-key prompts, PTY, SFTP operations, port forwarding | Visual layout, animation |
+| Clipboard | `racktui::clipboard` | Copy/clear policy, backend fallback, timeout, 120-second auto-clear, OSC 52 encoding | Real OS clipboard/terminal support, visual layout |
 
 ## Specs
 
@@ -31,6 +32,7 @@ Spec-Driven Development rule for this repository:
 - [0002-storage.md](0002-storage.md) — paths, config, atomic writes, backups, lock
 - [0003-domain.md](0003-domain.md) — host filtering, tags/ports, known hosts, tunnels
 - [0004-ssh-boundary.md](0004-ssh-boundary.md) — SSH auth, PTY, SFTP, tunnels
+- [0006-clipboard-auto-clear.md](0006-clipboard-auto-clear.md) — clipboard backends, fallback, 2-minute auto-clear
 
 ## Adding a change
 
