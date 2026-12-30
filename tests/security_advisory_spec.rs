@@ -855,6 +855,52 @@ fn output_write_failures_fail_closed_without_traceback() {
     assert!(run.stdout().contains("advisory database"));
 }
 
+#[test]
+fn spec_requirements_are_mapped_to_tests_and_process_seam_is_documented() {
+    let readme = read_repo_file("docs/specs/README.md");
+    assert!(readme.contains("CI, packaging, and workflow specs"));
+    assert!(readme.contains("process-level seam"));
+    assert!(readme.contains("racktui::*"));
+
+    let spec = read_repo_file("docs/specs/0007-github-actions-security-advisory.md");
+    assert!(spec.contains("## Requirements"));
+    assert!(spec.contains("## Test Mapping"));
+    let (requirements_section, mapping_section) = spec
+        .split_once("## Test Mapping")
+        .expect("spec has Test Mapping section");
+    let requirement_ids: Vec<&str> = requirements_section
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- **"))
+        .filter_map(|rest| rest.split("**").next())
+        .filter(|id| id.starts_with("SECADV-"))
+        .collect();
+    assert!(!requirement_ids.is_empty(), "spec has requirement IDs");
+
+    let test_source = read_repo_file("tests/security_advisory_spec.rs");
+    for id in requirement_ids {
+        let mapping_line = mapping_section
+            .lines()
+            .find(|line| {
+                line.split_once(" — ")
+                    .map(|(_, ids)| ids.split(',').any(|item| item.trim() == id))
+                    .unwrap_or(false)
+            })
+            .unwrap_or_else(|| panic!("missing Test Mapping entry for {id}"));
+        let test_names: Vec<&str> = mapping_line
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert!(!test_names.is_empty(), "no tests mapped for {id}");
+        for test_name in test_names {
+            assert!(
+                test_source.contains(&format!("fn {test_name}(")),
+                "mapped test {test_name} for {id} does not exist"
+            );
+        }
+    }
+}
+
 fn read_repo_file(relative: &str) -> String {
     let path = repo_root().join(relative);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))

@@ -6,6 +6,26 @@ Racktui bergantung pada banyak crate Rust (termasuk crate kriptografi, SSH, SFTP
 
 Tambahkan GitHub Actions workflow untuk security advisory yang menjalankan audit RustSec terhadap dependency yang terkunci pada setiap pull request, push ke branch utama, jadwal berkala, dan manual dispatch. Workflow memakai permission minimal, action yang di-pin, tool audit yang di-pin, database advisory yang selalu segar, gagal tertutup jika database tidak bisa diambil, dan gagal jika ada vulnerability yang tidak di-ignore secara eksplisit. Hasil audit diringkas di job summary dan artifact mesin, dengan anotasi yang menyebut ID advisory, crate, versi, dan versi perbaikan tanpa membocorkan secret.
 
+## Requirements
+
+- **SECADV-1**: The workflow runs on pull requests, pushes to `master`, a daily schedule, and `workflow_dispatch` with read-only `contents: read` permissions, concurrency cancellation, an Ubuntu runner with a bounded timeout, no `pull_request_target`, no secrets, no write scopes, and no advisory caching.
+- **SECADV-2**: The workflow verifies lockfile freshness with `cargo metadata --locked --format-version 1` (without `--no-deps`) and audits direct and transitive dependencies pinned by the committed `Cargo.lock`.
+- **SECADV-3**: The workflow fetches a fresh RustSec advisory database into a fresh runner-temp path on every run before auditing, fails closed if fetching fails, and passes that fresh git snapshot to the gate in offline mode.
+- **SECADV-4**: CI installs exactly `cargo-audit` 0.23.0 through a full-SHA-pinned setup action (`taiki-e/install-action` v2.91.13); checkout and artifact upload actions are also full-SHA pinned.
+- **SECADV-5**: The `workflow-lint` job runs actionlint and the workflow hardening contract checks, and `rustsec-audit` depends on `workflow-lint` so lint/contract validation precedes audit.
+- **SECADV-6**: A clean lockfile passes with exit code 0, a readable summary/report listing database commit, timestamp, and advisory count, and annotated/reported findings without secrets.
+- **SECADV-7**: Unignored vulnerability findings fail with exit code 1 and report advisory ID, crate, installed version, and patched versions in the summary, annotations, and JSON artifact.
+- **SECADV-8**: Unmaintained, unsound, yanked, and notice warnings are reported in the summary, annotations, and JSON artifact without failing the gate.
+- **SECADV-9**: The gate owns ignore filtering from the committed `.cargo/audit.toml` policy while `cargo-audit` reports raw findings from a clean working directory; ignored findings pass but remain visible with ID, crate, installed version, patched versions, and `ignored` status; malformed policy fails closed; CI never uses ad-hoc `--ignore`.
+- **SECADV-10**: Infrastructure, tool, policy, advisory-database, and output-write failures fail closed with exit code 2 distinct from vulnerability exit code 1, with concise stderr/summary when writable and no traceback, including failures during infrastructure-failure handling.
+- **SECADV-11**: Online mode fails closed with exit code 2 when the audit report lacks non-null database commit/timestamp metadata or reports zero advisories.
+- **SECADV-12**: Offline mode fails closed with exit code 2 when the local advisory database is missing, empty, unreadable, lacks determinable git version metadata, reports zero advisories, or is older than the documented 7-day staleness threshold; a fresh git snapshot is accepted.
+- **SECADV-13**: Offline mode records the local git database commit and update timestamp in the summary, report, and logs even when `cargo-audit` leaves database metadata null.
+- **SECADV-14**: A documented local reproduction command mirrors the workflow gate, pinned tool version, policy, offline staleness rules, and exit codes; documentation matches actual behavior.
+- **SECADV-15**: The security gate stays self-contained in CI/workflow/script/docs without changing application Rust modules or existing product tests, and without automatic issue/PR creation or repository writes.
+- **SECADV-16**: The machine-readable JSON report is uploaded as an artifact with retention even when the gate fails, and summary/report/annotation output never exposes secrets.
+- **SECADV-17**: Spec 0007 lists requirement IDs mapped to actual tests, and `docs/specs/README.md` Rule 3 distinguishes product public-Rust-API seams from confirmed process-level seams for CI/packaging/workflow specs.
+
 ## User Stories
 
 1. As a Racktui maintainer, I want the security advisory check to run automatically on every pull request so that vulnerable dependency changes are blocked before merge.
@@ -68,6 +88,21 @@ Tambahkan GitHub Actions workflow untuk security advisory yang menjalankan audit
 - Workflow configuration is statically validated with `actionlint` (and shellcheck integration if available) during local/CI verification; tests assert required triggers, read-only permissions, pinned action references, timeout, and absence of `pull_request_target`/secrets as the workflow contract.
 - GitHub-hosted integration verification is a manual/scheduled smoke run via `workflow_dispatch` and a test PR/push verifying the check appears and blocks when required; scheduled cron syntax is covered by actionlint and one observed scheduled run when the repository is hosted on GitHub.
 - Prior art: existing integration specs in this repository test public seams with fixture inputs and injected/fake boundaries; the audit entry point follows the same fixture-driven, external-behavior approach with advisory database/tool fixtures. Existing product tests remain untouched and continue to run independently.
+
+## Test Mapping
+
+- `workflow_and_policy_enforce_security_hardening_contract` — SECADV-1, SECADV-2, SECADV-4, SECADV-5
+- `audit_uses_fresh_database_by_default_and_accepts_local_offline_snapshot` — SECADV-3, SECADV-12
+- `clean_lockfile_passes_with_clean_summary_and_report` — SECADV-6, SECADV-16
+- `vulnerable_lockfile_fails_with_advisory_details_and_annotations` — SECADV-7
+- `warnings_are_reported_without_failing_the_gate` — SECADV-8
+- `ignored_advisory_is_filtered_by_gate_and_reported_with_details`, `invalid_ignore_policy_fails_closed` — SECADV-9
+- `infrastructure_failures_fail_closed_with_distinct_exit_code`, `output_write_failures_fail_closed_without_traceback` — SECADV-10
+- `online_mode_rejects_missing_database_commit_and_empty_advisories` — SECADV-11
+- `offline_mode_rejects_empty_and_unversioned_databases`, `offline_mode_rejects_stale_database_snapshot`, `offline_mode_rejects_empty_advisory_database_count` — SECADV-12
+- `offline_mode_records_git_database_metadata_when_tool_report_omits_it` — SECADV-13
+- `workflow_and_policy_enforce_security_hardening_contract` — SECADV-14, SECADV-15, SECADV-16
+- `spec_requirements_are_mapped_to_tests_and_process_seam_is_documented` — SECADV-17
 
 ## Out of Scope
 

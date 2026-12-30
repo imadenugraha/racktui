@@ -6,8 +6,12 @@ Spec-Driven Development rule for this repository:
    before implementation.
 2. **One vertical slice.** Write one failing test at an agreed public seam, make
    the smallest implementation change to pass it, repeat. Do not batch tests.
-3. **Public seams only.** Tests import `racktui::*` from integration tests in
-   `tests/`. Do not test private helpers or mock internal modules.
+3. **Public seams only.** Product behavior specs test the public Rust API by
+   importing `racktui::*` from integration tests in `tests/`; do not test
+   private helpers or mock internal modules. CI, packaging, and workflow specs
+   may use a confirmed process-level seam (a command or workflow artifact)
+   instead of `racktui::*` imports, while still testing external behavior
+   rather than private helpers.
 4. **Keep the map honest.** Each requirement lists the test(s) that prove it.
 5. **Refactor separately.** Behavior-changing and refactor commits stay distinct
    in intent so tests remain the spec, not implementation coupling.
