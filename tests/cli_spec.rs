@@ -105,6 +105,8 @@ fn unknown_arguments_fail_fast_without_touching_xdg_state() {
         (&["--no-such-flag"][..], "--no-such-flag"),
         (&["unexpected"][..], "unexpected"),
         (&["--version", "extra"][..], "extra"),
+        (&["--bogus", "second"][..], "--bogus"),
+        (&["--version", "--help"][..], "--help"),
     ] {
         let run = run_cli(&dir, args);
         assert!(
@@ -122,6 +124,12 @@ fn unknown_arguments_fail_fast_without_touching_xdg_state() {
             err.contains("error") && err.contains(bad) && err.contains("Usage"),
             "{args:?} stderr missing concise error/usage:\n{err}"
         );
+        if args == ["--bogus", "second"] {
+            assert!(
+                !err.contains("second"),
+                "must report first offending argument, not later arg:\n{err}"
+            );
+        }
         assert_no_xdg_state(&dir);
     }
 }

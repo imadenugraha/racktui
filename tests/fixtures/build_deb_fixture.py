@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a synthetic .deb fixture for black-box packaging verifier tests."""
+"""Build synthetic .deb fixtures for black-box packaging verifier tests."""
 
 from __future__ import annotations
 
@@ -11,25 +11,53 @@ import tarfile
 from pathlib import Path
 
 
-def tar_entry(name: str, data: bytes, mode: int) -> tarfile.TarInfo:
+def tar_entry(name: str, data: bytes, spec: dict) -> tarfile.TarInfo:
     info = tarfile.TarInfo(name)
     info.size = len(data)
-    info.mode = mode
-    info.uid = 0
-    info.gid = 0
+    info.mode = int(spec.get("mode", 0o644))
+    info.uid = int(spec.get("uid", 0))
+    info.gid = int(spec.get("gid", 0))
     info.mtime = 0
     return info
 
 
-def build_tar_gz(files: dict[str, dict]) -> bytes:
+def dir_entry(name: str, spec: dict) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.DIRTYPE
+    info.mode = int(spec.get("mode", 0o755))
+    info.uid = int(spec.get("uid", 0))
+    info.gid = int(spec.get("gid", 0))
+    info.mtime = 0
+    return info
+
+
+def file_bytes(spec: dict) -> bytes:
+    if "path" in spec:
+        return Path(spec["path"]).read_bytes()
+    if "hex" in spec:
+        return bytes.fromhex(spec["hex"])
+    content = spec.get("content", "")
+    data = content.encode() if isinstance(content, str) else bytes(content)
+    if spec.get("gzip"):
+        data = gzip.compress(data, mtime=0)
+    return data
+
+
+def build_tar_gz(files: dict[str, dict], directories: dict[str, dict]) -> bytes:
     buf = io.BytesIO()
+    auto_dirs: set[str] = set()
+    for name in files:
+        parts = name.strip("/").split("/")[:-1]
+        for index in range(1, len(parts) + 1):
+            auto_dirs.add("/".join(parts[:index]))
+
     with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        for directory in sorted(auto_dirs | set(directories)):
+            spec = directories.get(directory, {})
+            archive.addfile(dir_entry("./" + directory, spec))
         for name, spec in files.items():
-            content = spec.get("content", "")
-            data = content.encode() if isinstance(content, str) else bytes(content)
-            if spec.get("gzip"):
-                data = gzip.compress(data, mtime=0)
-            info = tar_entry("./" + name.lstrip("/"), data, int(spec.get("mode", 0o644)))
+            data = file_bytes(spec)
+            info = tar_entry("./" + name.lstrip("/"), data, spec)
             archive.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
@@ -50,8 +78,8 @@ def main(argv: list[str]) -> int:
     control_files = {"control": {"content": control_file, "mode": 0o644}}
     control_files.update(spec.get("control_files", {}))
 
-    control_tar = build_tar_gz(control_files)
-    data_tar = build_tar_gz(spec["files"])
+    control_tar = build_tar_gz(control_files, {})
+    data_tar = build_tar_gz(spec["files"], spec.get("directories", {}))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(

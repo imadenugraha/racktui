@@ -42,6 +42,10 @@ deb_version=$(dpkg-deb -f "$deb_path" Version)
 deb_arch=$(dpkg-deb -f "$deb_path" Architecture)
 deb_maintainer=$(dpkg-deb -f "$deb_path" Maintainer)
 cargo_version=${deb_version%-*}
+if [ "$deb_name" != "racktui_${deb_version}_${deb_arch}.deb" ]; then
+    echo "error: artifact filename must follow racktui_<version>_<arch>.deb (got $deb_name)" >&2
+    exit 2
+fi
 
 for image in "$@"; do
     echo "== verifying $deb_name on $image =="
@@ -74,6 +78,7 @@ printf '%s\n' "$description" | grep -qi 'vault'
 printf '%s\n' "$description" | grep -qi 'terminal'
 depends=$(dpkg-query -W -f='${Depends}' racktui)
 printf '%s\n' "$depends" | grep -q 'libc6'
+printf '%s\n' "$depends" | grep -q 'libgcc-s1'
 if printf '%s\n' "$depends" | tr 'A-Z' 'a-z' | grep -Eq 'libssl|openssl|rustc|cargo'; then
     echo "error: unexpected build/OpenSSL/Rust dependency: $depends" >&2
     exit 1
@@ -110,17 +115,31 @@ for forbidden in preinst postinst prerm postrm conffiles triggers; do
     test ! -e "/var/lib/dpkg/info/racktui.$forbidden"
 done
 
-# Installed binary CLI behavior, without a TTY and without creating XDG state.
+# Pre-existing real XDG user state must survive CLI flags, TUI smoke, remove, and purge.
 tmp=$(mktemp -d)
-mkdir -p "$tmp/home"
+preserve=$(mktemp -d)
+preserve_home="$preserve/home"
+mkdir -p "$preserve_home/.config/racktui" "$preserve_home/.local/share/racktui"
+config_file="$preserve_home/.config/racktui/config.toml"
+vault_file="$preserve_home/.local/share/racktui/vault"
+sentinel_file="$preserve_home/.local/share/racktui/sentinel"
+printf 'auto_lock_secs = 0\n' > "$config_file"
+printf 'pre-existing encrypted vault sentinel\n' > "$vault_file"
+printf 'keep-me\n' > "$sentinel_file"
+find "$preserve_home" -type f -print | sort > "$preserve/files.before"
+preserved_intact() {
+    find "$preserve_home" -type f -print | sort > "$preserve/files.current"
+    cmp "$preserve/files.before" "$preserve/files.current"
+    test "$(cat "$config_file")" = "auto_lock_secs = 0"
+    test "$(cat "$vault_file")" = "pre-existing encrypted vault sentinel"
+    test "$(cat "$sentinel_file")" = "keep-me"
+}
+
+# Installed binary CLI behavior, without a TTY, using real XDG paths under HOME.
 clean_env() {
     env -i \
         PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-        HOME="$tmp/home" \
-        XDG_CONFIG_HOME="$tmp/xdg-config" \
-        XDG_DATA_HOME="$tmp/xdg-data" \
-        XDG_CACHE_HOME="$tmp/xdg-cache" \
-        XDG_STATE_HOME="$tmp/xdg-state" \
+        HOME="$preserve_home" \
         "$@"
 }
 test "$(clean_env /usr/bin/racktui --version)" = "racktui $EXPECTED_CARGO_VERSION"
@@ -139,14 +158,11 @@ if clean_env /usr/bin/racktui --definitely-invalid >"$tmp/out" 2>"$tmp/err"; the
 fi
 test ! -s "$tmp/out"
 grep -q 'Usage' "$tmp/err"
-for path in \
-    "$tmp/xdg-config" "$tmp/xdg-data" "$tmp/xdg-cache" "$tmp/xdg-state" \
-    "$tmp/home/.config" "$tmp/home/.local"
-do
-    test ! -e "$path"
-done
+test ! -e "$preserve_home/.cache/racktui"
+test ! -e "$preserve_home/.local/state/racktui"
+preserved_intact
 
-# PTY smoke run starts the TUI and shows the first-run vault setup screen.
+# PTY smoke run starts the TUI and shows the first-run vault setup screen in a clean env.
 mkdir -p "$tmp/pty-home"
 pty_out="$tmp/pty.out"
 if timeout 3 env -i \
@@ -166,18 +182,21 @@ else
     fi
 fi
 grep -q 'Create your vault' "$pty_out"
+preserved_intact
 
-# Removing/purging the package must leave pre-existing user XDG data untouched.
-preserve=$(mktemp -d)
-mkdir -p "$preserve/xdg-config/racktui" "$preserve/xdg-data/racktui"
-printf 'existing config\n' > "$preserve/xdg-config/racktui/config.toml"
-printf 'existing vault\n' > "$preserve/xdg-data/racktui/vault"
+# Both remove and purge must leave pre-existing XDG data intact.
+apt-get remove -y racktui >/dev/null
+test ! -e /usr/bin/racktui
+test ! -e /usr/share/man/man1/racktui.1.gz
+test ! -e /usr/share/doc/racktui/copyright
+preserved_intact
+apt-get install -y --no-install-recommends "./$DEB_NAME" >/dev/null
+test -x /usr/bin/racktui
 apt-get purge -y racktui >/dev/null
 test ! -e /usr/bin/racktui
 test ! -e /usr/share/man/man1/racktui.1.gz
 test ! -e /usr/share/doc/racktui/copyright
-test "$(cat "$preserve/xdg-config/racktui/config.toml")" = "existing config"
-test "$(cat "$preserve/xdg-data/racktui/vault")" = "existing vault"
+preserved_intact
 rm -rf "$tmp" "$preserve"
 echo "verified racktui in container"
 CONTAINER_CHECK

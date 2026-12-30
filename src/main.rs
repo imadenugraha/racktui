@@ -77,6 +77,10 @@ Data (XDG paths):
 The TUI creates XDG directories and config on first launch.
 ";
 
+fn is_known_flag(arg: &std::ffi::OsStr) -> bool {
+    matches!(arg.to_str(), Some("--version" | "-V" | "--help" | "-h"))
+}
+
 fn handle_cli() -> bool {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
@@ -95,11 +99,12 @@ fn handle_cli() -> bool {
             _ => {}
         }
     }
-    let bad = if args.len() == 1 {
-        args[0].to_string_lossy().into_owned()
-    } else {
-        args[1].to_string_lossy().into_owned()
-    };
+    let bad = args
+        .iter()
+        .find(|arg| !is_known_flag(arg))
+        .or_else(|| args.get(1))
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .unwrap_or_default();
     eprintln!("error: unexpected argument '{bad}'");
     eprintln!();
     eprintln!("Usage: racktui [--version | --help]");

@@ -66,9 +66,9 @@ make deb-check            # verifikasi artefak .deb tanpa Docker
 make deb-check-container  # uji install/CLI/PTY/purge di debian:bookworm + debian:trixie
 ```
 
-Artefak ditulis ke `target/debian/racktui_<version>-1_<arch>.deb` (native `amd64` atau `arm64`). `make deb` membutuhkan `cargo-deb` 3.8.0 di host; `make deb-container` hanya membutuhkan Docker/Podman dan jaringan untuk crate serta repository Debian. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
+Artefak ditulis ke `target/debian/racktui_<version>_<arch>.deb` (native `amd64` atau `arm64`); `<version>` adalah versi Debian termasuk revisi, contoh `racktui_0.1.0-1_amd64.deb`. `make deb` membutuhkan `cargo-deb` 3.8.0 di host dan menolak versi lain; `make deb-container` hanya membutuhkan Docker/Podman dan jaringan untuk crate serta repository Debian, dan menginstal `cargo-deb` 3.8.0 yang di-pin di dalam container. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
 
-Install di Debian; `apt install` menyelesaikan dependency runtime (`libc6`):
+Install di Debian; `apt install` menyelesaikan dependency runtime (`libc6`, `libgcc-s1`):
 
 ```sh
 sudo apt install ./target/debian/racktui_0.1.0-1_amd64.deb
@@ -79,7 +79,7 @@ man racktui
 
 Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan `/usr/share/doc/racktui/copyright`. Paket tidak membawa config, Vault, key, service, atau maintainer script dan tidak memasang bit setuid. `apt remove`/`apt purge` tidak membuat, mengubah, atau menghapus state pengguna di `~/.config/racktui/config.toml` dan `~/.local/share/racktui/vault`.
 
-`make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends`), isi paket, mode/owner root, ketiadaan setuid/config/Vault/maintainer script, serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh` di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata/isi/permission, uji CLI tanpa TTY, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get purge` dan memastikan file XDG pengguna yang sudah ada tetap utuh.
+`make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends` termasuk `libc6` dan `libgcc-s1`), nama artefak `racktui_<version>_<arch>.deb`, isi paket, mode/owner root untuk file dan direktori (755, tanpa setuid/setgid), ketiadaan config/Vault/maintainer script, library `NEEDED` binary terhadap `Depends` (tanpa OpenSSL/Rust), serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh` di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata/isi/permission, uji CLI tanpa TTY dengan HOME/XDG pengguna yang sudah ada, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get remove` dan `apt-get purge` serta memastikan file state XDG pengguna (`~/.config/racktui/config.toml`, `~/.local/share/racktui/vault`, sentinel) tetap utuh.
 
 ### CLI
 

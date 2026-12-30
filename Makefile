@@ -37,6 +37,8 @@ clean:
 	$(CARGO) clean
 
 deb:
+	@version=$$(cargo-deb --version 2>/dev/null || true); version=$${version##* }; \
+	test "$$version" = "$(CARGO_DEB_VERSION)" || { echo "error: cargo-deb $(CARGO_DEB_VERSION) required (found: $${version:-not installed}); install with: cargo install cargo-deb --version $(CARGO_DEB_VERSION) --locked" >&2; exit 1; }
 	$(CARGO) deb --locked
 
 deb-container:
