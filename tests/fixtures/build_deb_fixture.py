@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Build a synthetic .deb fixture for black-box packaging verifier tests."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import sys
+import tarfile
+from pathlib import Path
+
+
+def tar_entry(name: str, data: bytes, mode: int) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = mode
+    info.uid = 0
+    info.gid = 0
+    info.mtime = 0
+    return info
+
+
+def build_tar_gz(files: dict[str, dict]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        for name, spec in files.items():
+            content = spec.get("content", "")
+            data = content.encode() if isinstance(content, str) else bytes(content)
+            if spec.get("gzip"):
+                data = gzip.compress(data, mtime=0)
+            info = tar_entry("./" + name.lstrip("/"), data, int(spec.get("mode", 0o644)))
+            archive.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def ar_member(name: str, data: bytes) -> bytes:
+    header = f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode("ascii")
+    assert len(header) == 60
+    padding = b"\n" if len(data) % 2 else b""
+    return header + data + padding
+
+
+def main(argv: list[str]) -> int:
+    output = Path(argv[0])
+    spec = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+
+    control_lines = [f"{key}: {value}" for key, value in spec["control"].items()]
+    control_file = "\n".join(control_lines) + "\n"
+    control_files = {"control": {"content": control_file, "mode": 0o644}}
+    control_files.update(spec.get("control_files", {}))
+
+    control_tar = build_tar_gz(control_files)
+    data_tar = build_tar_gz(spec["files"])
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(
+        b"!<arch>\n"
+        + ar_member("debian-binary", b"2.0\n")
+        + ar_member("control.tar.gz", control_tar)
+        + ar_member("data.tar.gz", data_tar)
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

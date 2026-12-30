@@ -19,7 +19,7 @@ Server management TUI dalam satu terminal: simpan akses server di **Vault** tere
 - Toolchain Rust yang mendukung edition 2024 (Rust 1.85+).
 - `make` opsional; semua target bisa dijalankan langsung dengan `cargo`.
 - Compiler C untuk build dependency native (mis. `ring`).
-- Untuk paket Debian: `cargo-deb` (target `deb`) atau Docker/Podman (target `deb-container`).
+- Untuk paket Debian: `cargo-deb` (target `deb`) atau Docker/Podman (target `deb-container`), Python 3.11+ (target `deb-check`).
 
 ## Build dan Jalankan
 
@@ -50,19 +50,45 @@ Binary debug ada di `target/debug/racktui`; build optimized dengan `make release
 | `fmt-check` | `cargo fmt --all -- --check` | Cek format tanpa mengubah file |
 | `clippy` | `cargo clippy --locked --all-targets` | Jalankan lint Clippy |
 | `clean` | `cargo clean` | Hapus artefak build |
-| `deb` | `cargo deb --locked --release` | Build paket `.deb` lokal dengan `cargo-deb` |
+| `deb` | `cargo deb --locked` | Build paket `.deb` lokal dengan `cargo-deb` 3.8.0 |
 | `deb-container` | container `rust:1.89.0-bookworm` | Build `.deb` di baseline Debian 12 |
-| `deb-check` | `dpkg-deb` | Cek metadata dan isi binary `.deb` hasil build |
+| `deb-check` | `scripts/verify_deb.py` | Verifikasi black-box metadata, isi, permission, dan CLI `.deb` |
+| `deb-check-container` | `scripts/verify_deb_container.sh` | Install/uji/purge `.deb` di `debian:bookworm` dan `debian:trixie` |
 | `help` | — | Tampilkan daftar target |
 
 ### Paket Debian
 
+Paket dibangun dari `[package.metadata.deb]` dengan `cargo-deb` 3.8.0, dependency terkunci (`--locked`), dan profil release pada baseline Debian 12 (bookworm) agar binary hanya memakai simbol glibc bookworm.
+
 ```sh
-make deb-container   # baseline Debian 12 (bookworm), cargo-deb 3.8.0
-make deb-check       # cek .deb di target/debian/
+make deb-container        # baseline Debian 12: rust:1.89.0-bookworm, cargo-deb 3.8.0
+make deb-check            # verifikasi artefak .deb tanpa Docker
+make deb-check-container  # uji install/CLI/PTY/purge di debian:bookworm + debian:trixie
 ```
 
-Paket `.deb` ditulis ke `target/debian/racktui_<version>_<arch>.deb`. Lihat `docs/specs/0005-debian-package.md` untuk kontrak paket lengkap.
+Artefak ditulis ke `target/debian/racktui_<version>-1_<arch>.deb` (native `amd64` atau `arm64`). `make deb` membutuhkan `cargo-deb` 3.8.0 di host; `make deb-container` hanya membutuhkan Docker/Podman dan jaringan untuk crate serta repository Debian. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
+
+Install di Debian; `apt install` menyelesaikan dependency runtime (`libc6`):
+
+```sh
+sudo apt install ./target/debian/racktui_0.1.0-1_amd64.deb
+racktui --version
+racktui --help
+man racktui
+```
+
+Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan `/usr/share/doc/racktui/copyright`. Paket tidak membawa config, Vault, key, service, atau maintainer script dan tidak memasang bit setuid. `apt remove`/`apt purge` tidak membuat, mengubah, atau menghapus state pengguna di `~/.config/racktui/config.toml` dan `~/.local/share/racktui/vault`.
+
+`make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends`), isi paket, mode/owner root, ketiadaan setuid/config/Vault/maintainer script, serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh` di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata/isi/permission, uji CLI tanpa TTY, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get purge` dan memastikan file XDG pengguna yang sudah ada tetap utuh.
+
+### CLI
+
+- `racktui` tanpa argumen menjalankan TUI (butuh TTY).
+- `racktui --version` / `racktui -V` mencetak `racktui <version>` ke stdout lalu keluar 0.
+- `racktui --help` / `racktui -h` mencetak penggunaan singkat, flag CLI, path XDG config, dan path Vault lalu keluar 0.
+- Argumen tidak dikenal mencetak error dan usage singkat ke stderr lalu keluar non-zero.
+
+Mode CLI berjalan tanpa TTY dan tanpa menginisialisasi terminal atau membuat/membuka Vault dan direktori XDG.
 
 ## Penggunaan
 

@@ -2,9 +2,10 @@ CARGO ?= cargo
 CONTAINER ?= docker
 RUST_IMAGE ?= rust:1.89.0-bookworm
 CARGO_DEB_VERSION ?= 3.8.0
+DEB ?= $(firstword $(wildcard target/debian/racktui_*_*.deb))
 
 .PHONY: all build release run test check fmt fmt-check clippy clean \
-	deb deb-container deb-check help
+	deb deb-container deb-check deb-check-container help
 
 all: build
 
@@ -36,7 +37,7 @@ clean:
 	$(CARGO) clean
 
 deb:
-	$(CARGO) deb --locked --release
+	$(CARGO) deb --locked
 
 deb-container:
 	$(CONTAINER) run --rm \
@@ -48,28 +49,29 @@ deb-container:
 		$(RUST_IMAGE) sh -euc '\
 			mkdir -p "$$HOME" /tmp/tools target/debian; \
 			cargo install cargo-deb --version $(CARGO_DEB_VERSION) --locked --root /tmp/tools; \
-			PATH="/tmp/tools/bin:$$PATH" cargo deb --locked --release; \
+			PATH="/tmp/tools/bin:$$PATH" cargo deb --locked; \
 			cp /tmp/target/debian/racktui_*.deb target/debian/'
 
 deb-check:
-	@set -eu; \
-	deb=$$(ls target/debian/racktui_*_*.deb 2>/dev/null | head -n 1); \
-	test -n "$$deb" || { echo "error: no .deb found; run 'make deb' first" >&2; exit 1; }; \
-	dpkg-deb --info "$$deb" >/dev/null; \
-	dpkg-deb --contents "$$deb" | grep -q '\./usr/bin/racktui$$'; \
-	echo "verified $$deb"
+	@test -n "$(DEB)" || { echo "error: no .deb found; run 'make deb' or 'make deb-container' first" >&2; exit 1; }
+	@python3 scripts/verify_deb.py "$(DEB)"
+
+deb-check-container:
+	@test -n "$(DEB)" || { echo "error: no .deb found; run 'make deb' or 'make deb-container' first" >&2; exit 1; }
+	@sh scripts/verify_deb_container.sh "$(DEB)"
 
 help:
 	@printf '%s\n' \
-		'build         Build debug binary' \
-		'release       Build optimized binary' \
-		'run           Run Racktui' \
-		'test          Run all tests' \
-		'check         Type-check all targets' \
-		'fmt           Format code' \
-		'fmt-check     Check formatting' \
-		'clippy        Run Clippy lints' \
-		'clean         Remove build artifacts' \
-		'deb           Build .deb locally with cargo-deb' \
-		'deb-container Build .deb on Debian 12 baseline in a container' \
-		'deb-check     Verify produced .deb with dpkg-deb'
+		'build             Build debug binary' \
+		'release           Build optimized binary' \
+		'run               Run Racktui' \
+		'test              Run all tests' \
+		'check             Type-check all targets' \
+		'fmt               Format code' \
+		'fmt-check         Check formatting' \
+		'clippy            Run Clippy lints' \
+		'clean             Remove build artifacts' \
+		'deb               Build .deb locally with cargo-deb (3.8.0)' \
+		'deb-container     Build .deb on Debian 12 baseline in a container' \
+		'deb-check         Verify produced .deb metadata, contents, and CLI behavior' \
+		'deb-check-container Verify .deb installs/removes cleanly on Debian 12 and 13'

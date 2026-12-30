@@ -58,8 +58,61 @@ async fn event_loop(
     Ok(())
 }
 
+const HELP: &str = "\
+racktui — terminal server management TUI with an encrypted Vault
+
+Usage:
+  racktui            Launch the TUI
+  racktui --version  Print version and exit (-V)
+  racktui --help     Print this help and exit (-h)
+
+Options:
+  -V, --version  Print version and exit
+  -h, --help     Print this help and exit
+
+Data (XDG paths):
+  Config: ~/.config/racktui/config.toml
+  Vault:  ~/.local/share/racktui/vault
+
+The TUI creates XDG directories and config on first launch.
+";
+
+fn handle_cli() -> bool {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        return true;
+    }
+    if args.len() == 1 {
+        match args[0].to_str() {
+            Some("--version" | "-V") => {
+                println!("racktui {}", env!("CARGO_PKG_VERSION"));
+                return false;
+            }
+            Some("--help" | "-h") => {
+                print!("{HELP}");
+                return false;
+            }
+            _ => {}
+        }
+    }
+    let bad = if args.len() == 1 {
+        args[0].to_string_lossy().into_owned()
+    } else {
+        args[1].to_string_lossy().into_owned()
+    };
+    eprintln!("error: unexpected argument '{bad}'");
+    eprintln!();
+    eprintln!("Usage: racktui [--version | --help]");
+    eprintln!("Run 'racktui --help' for more information.");
+    std::process::exit(2);
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    if !handle_cli() {
+        return Ok(());
+    }
+
     storage::disable_core_dumps();
     let paths = Paths::discover()?;
     paths.ensure_dirs()?;

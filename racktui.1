@@ -1,0 +1,92 @@
+.\" Man page for racktui.
+.TH RACKTUI 1 "2026-12-30" "racktui 0.1.0" "User Commands"
+.SH NAME
+racktui \- terminal server management TUI with an encrypted Vault
+.SH SYNOPSIS
+.B racktui
+.RB [ \-\-version | \-V | \-\-help | \-h ]
+.SH DESCRIPTION
+.B racktui
+is a terminal user interface for managing servers. It stores Host, Key,
+Tunnel, and Known Host data in a single encrypted Vault, and provides SSH
+terminals, port forwarding, and SFTP File Transfer in one application.
+.PP
+Run
+.B racktui
+without arguments to launch the TUI. On first launch it creates the XDG
+config and data directories and prompts for a Master Password to create a
+new Vault. The TUI requires a terminal (TTY).
+.PP
+\fB\-\-version\fR and \fB\-\-help\fR exit before initializing the terminal or
+opening or creating the Vault and XDG directories. Unknown arguments fail
+with a non-zero exit status and print a concise error and usage to standard
+error.
+.SH OPTIONS
+.TP
+.BR \-V ", " \-\-version
+Print
+.B racktui
+followed by the Cargo package version to standard output and exit 0.
+.TP
+.BR \-h ", " \-\-help
+Print concise usage, CLI flags, XDG paths, and the Vault path to standard
+output and exit 0.
+.SH FILES
+Paths follow the XDG base directory specification.
+.TP
+.I ~/.config/racktui/config.toml
+Application configuration (auto_lock_secs, mouse, theme).
+.TP
+.I ~/.local/share/racktui/vault
+Encrypted Vault containing Hosts, Keys, Tunnels, and Known Hosts.
+.TP
+.I ~/.local/share/racktui/racktui.lock
+Single-instance lock file.
+.TP
+.I ~/.local/share/racktui/vault.bak-<timestamp>
+Automatic backup of the previous Vault before Import.
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+Overrides the default
+.I ~/.config
+base directory for config.toml.
+.TP
+.B XDG_DATA_HOME
+Overrides the default
+.I ~/.local/share
+base directory for the Vault and lock file.
+.SH SECURITY
+The Master Password is never stored and cannot be recovered; a single-use
+Backup Code is the only recovery path. The Vault is written atomically with
+mode 0600, and the TUI disables core dumps. Locking the Vault disconnects all
+SSH sessions, Tunnels, and File Transfers. Export files omit Backup Codes and
+use a separate passphrase.
+.PP
+The Debian package ships only the binary, this man page, and copyright
+information. It has no setuid bits, background services, default config,
+Vault, or SSH material. Installing, removing, or purging the package does not
+create, modify, or delete user XDG state.
+.SH SHORTCUTS
+Press
+.B ?
+inside the application for the full shortcut list.
+.PP
+Global: 1\-4 switch modules, Ctrl+L lock, p change Master Password,
+Ctrl+E Export, ? help, q quit.
+.br
+Hosts: Enter connect, s SFTP, n new, e edit, d delete, f Folder, /
+filter, r reveal/rename, y copy password.
+.br
+Keys: n generate, i Import, r reveal, c copy public, y copy private,
+d delete.
+.br
+Tunnels: Enter/Space start/stop, n new, e edit, d delete.
+.br
+Transfer: Tab pane, Enter open/transfer, u upload, d download, m mkdir,
+r rename, x delete, c connect, Esc cancel.
+.br
+Terminal: Ctrl+B n/p or 1\-9 switch tabs, Ctrl+B u return to UI,
+Ctrl+B q close tab, Ctrl+B l lock.
+.SH SEE ALSO
+Project README and documentation in the source repository.
