@@ -77,26 +77,37 @@ Data (XDG paths):
 The TUI creates XDG directories and config on first launch.
 ";
 
-fn is_known_flag(arg: &std::ffi::OsStr) -> bool {
-    matches!(arg.to_str(), Some("--version" | "-V" | "--help" | "-h"))
+const VERSION_FLAGS: [&str; 2] = ["--version", "-V"];
+const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CliAction {
+    LaunchTui,
+    Exit,
 }
 
-fn handle_cli() -> bool {
+fn is_known_flag(arg: &std::ffi::OsStr) -> bool {
+    matches!(
+        arg.to_str(),
+        Some(flag) if VERSION_FLAGS.contains(&flag) || HELP_FLAGS.contains(&flag)
+    )
+}
+
+fn cli_action() -> CliAction {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
-        return true;
+        return CliAction::LaunchTui;
     }
     if args.len() == 1 {
-        match args[0].to_str() {
-            Some("--version" | "-V") => {
+        if let Some(arg) = args[0].to_str() {
+            if VERSION_FLAGS.contains(&arg) {
                 println!("racktui {}", env!("CARGO_PKG_VERSION"));
-                return false;
+                return CliAction::Exit;
             }
-            Some("--help" | "-h") => {
+            if HELP_FLAGS.contains(&arg) {
                 print!("{HELP}");
-                return false;
+                return CliAction::Exit;
             }
-            _ => {}
         }
     }
     let bad = args
@@ -114,7 +125,7 @@ fn handle_cli() -> bool {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if !handle_cli() {
+    if cli_action() == CliAction::Exit {
         return Ok(());
     }
 
