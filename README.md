@@ -2,6 +2,10 @@
 
 Server management TUI dalam satu terminal: simpan akses server di **Vault** terenkripsi, lalu jalankan koneksi SSH, tunnel, dan transfer file tanpa berpindah aplikasi.
 
+## Filosofi
+
+Racktui diciptakan sebagai tools pribadi untuk mengelola server tanpa menyerahkan akses ke pihak ketiga. Layanan server management berbayar maupun gratis tidak lagi menjamin bagaimana data akses server diambil, diproses, atau disimpan; karena itu seluruh **Host**, **Key**, **Tunnel**, dan data terkait disimpan di **Vault** terenkripsi lokal, tanpa ketergantungan pada penyimpanan atau pengambilan data oleh pihak ketiga.
+
 ## Fitur
 
 - **Vault** terenkripsi dalam satu file: Argon2id + XChaCha20-Poly1305, **Master Password** minimal 12 karakter, dan 10 **Backup Code** sekali pakai.
