@@ -109,7 +109,7 @@ All tests live in `tests/clipboard_spec.rs` at the `racktui::clipboard` public s
 - `clear_targets_only_backends_that_accepted_and_is_idempotent` — user stories 17, 18; clear only accepted backends, idempotent with no active copy.
 - `both_native_and_osc52_are_cleared_at_deadline` — user stories 18, 24; mixed native + OSC 52 cleared at expiry.
 - `failed_repeated_copy_clears_old_value_and_disarms_deadline` — user stories 12, 19; failed replacement clears old value and cancels timer.
-- `hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline`, `hung_backend_does_not_prevent_other_backend_from_accepting_copy` — user stories 22, 23; bounded timeout and remaining backend succeeds.
+- `hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline`, `hung_backend_does_not_prevent_other_backend_from_accepting_copy` — user stories 22, 23; bounded timeout, late completion self-clears without leaking, remaining backend succeeds.
 - `osc52_writes_valid_base64_escape_and_empty_clear_escape` — user stories 9, 35; `\x1b]52;c;<base64>\x07` write and `\x1b]52;c;\x07` clear format.
 - `system_service_constructs_without_requiring_clipboard_tools` — user stories 34, optional runtime tool detection.
 - `host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status` — user stories 1–3, 13, 21, 26, 27; Host/Key copy shortcuts use service and show non-secret status.

@@ -253,29 +253,7 @@ impl<W: Write + Send> ClipboardBackend for Osc52Backend<W> {
     }
 }
 
-enum BackendOp {
-    Write(String),
-    Clear,
-}
-
-fn run_bounded(
-    timeout: Duration,
-    ops: Vec<(Arc<dyn ClipboardBackend>, BackendOp)>,
-) -> Vec<(usize, Result<(), String>)> {
-    let (tx, rx) = mpsc::channel();
-    let count = ops.len();
-    for (idx, (backend, op)) in ops.into_iter().enumerate() {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let result = match op {
-                BackendOp::Write(text) => backend.write(&text),
-                BackendOp::Clear => backend.clear(),
-            };
-            let _ = tx.send((idx, result));
-        });
-    }
-    drop(tx);
-
+fn wait_results<T>(timeout: Duration, count: usize, rx: &mpsc::Receiver<T>) -> Vec<T> {
     let deadline = Instant::now() + timeout;
     let mut results = Vec::with_capacity(count);
     while results.len() < count {
@@ -289,6 +267,69 @@ fn run_bounded(
         }
     }
     results
+}
+
+fn run_writes_bounded(
+    timeout: Duration,
+    candidates: &[Arc<dyn ClipboardBackend>],
+    text: &str,
+) -> Vec<usize> {
+    let count = candidates.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let (result_tx, result_rx) = mpsc::channel::<(usize, bool)>();
+    let mut decisions: Vec<Option<mpsc::Sender<bool>>> = Vec::with_capacity(count);
+    for (idx, backend) in candidates.iter().cloned().enumerate() {
+        let (decision_tx, decision_rx) = mpsc::channel::<bool>();
+        decisions.push(Some(decision_tx));
+        let result_tx = result_tx.clone();
+        let payload = text.to_owned();
+        std::thread::spawn(move || {
+            let succeeded = backend.write(&payload).is_ok();
+            let sent = result_tx.send((idx, succeeded)).is_ok();
+            let keep = sent && decision_rx.recv().unwrap_or(false);
+            if succeeded && !keep {
+                // A late write after timeout must not leave an untracked secret.
+                let _ = backend.clear();
+            }
+        });
+    }
+    drop(result_tx);
+
+    let mut accepted = Vec::new();
+    for (idx, succeeded) in wait_results(timeout, count, &result_rx) {
+        if let Some(decision) = decisions[idx].take() {
+            if succeeded && decision.send(true).is_ok() {
+                accepted.push(idx);
+            } else {
+                let _ = decision.send(false);
+            }
+        }
+    }
+    // Timed-out workers receive a clear decision: if their write completes later
+    // they immediately clear it themselves.
+    for decision in decisions.into_iter().flatten() {
+        let _ = decision.send(false);
+    }
+    accepted.sort_unstable();
+    accepted
+}
+
+fn run_clear_bounded(timeout: Duration, backends: Vec<Arc<dyn ClipboardBackend>>) {
+    if backends.is_empty() {
+        return;
+    }
+    let count = backends.len();
+    let (tx, rx) = mpsc::channel();
+    for backend in backends {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(backend.clear());
+        });
+    }
+    drop(tx);
+    let _ = wait_results(timeout, count, &rx);
 }
 
 pub struct ClipboardService {
@@ -327,14 +368,7 @@ impl ClipboardService {
     }
 
     fn clear_backends(&self, backends: Vec<Arc<dyn ClipboardBackend>>) {
-        if backends.is_empty() {
-            return;
-        }
-        let ops = backends
-            .into_iter()
-            .map(|backend| (backend, BackendOp::Clear))
-            .collect();
-        let _ = run_bounded(self.timeout, ops);
+        run_clear_bounded(self.timeout, backends);
     }
 
     pub fn copy(&mut self, text: &str) -> Result<(), ClipboardError> {
@@ -345,18 +379,10 @@ impl ClipboardService {
             .filter(|backend| backend.is_available())
             .cloned()
             .collect();
-        let ops = candidates
-            .iter()
-            .cloned()
-            .map(|backend| (backend, BackendOp::Write(text.to_owned())))
+        let accepted: Vec<_> = run_writes_bounded(self.timeout, &candidates, text)
+            .into_iter()
+            .filter_map(|idx| candidates.get(idx).cloned())
             .collect();
-        let results = run_bounded(self.timeout, ops);
-        let mut accepted = Vec::new();
-        for (idx, result) in results {
-            if let (Ok(()), Some(backend)) = (result, candidates.get(idx)) {
-                accepted.push(backend.clone());
-            }
-        }
         let stale: Vec<_> = previous
             .into_iter()
             .filter(|old| !accepted.iter().any(|new| Arc::ptr_eq(new, old)))

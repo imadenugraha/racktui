@@ -2067,9 +2067,9 @@ impl App {
                 if let Some(host) = main.selected_host().cloned() {
                     if let Some(pw) = host.password.filter(|p| !p.is_empty()) {
                         match self.clipboard.copy(&pw) {
-                            Ok(()) => {
-                                main.set_status("password copied to clipboard; clears in 2 minutes")
-                            }
+                            Ok(()) => main.set_status(
+                                "Host password copied to clipboard; clears in 2 minutes",
+                            ),
                             Err(e) => main.set_error(e.to_string()),
                         }
                     } else {
@@ -2217,9 +2217,8 @@ impl App {
             KeyCode::Char('c') => {
                 if let Some(k) = main.selected_key().cloned() {
                     match self.clipboard.copy(&k.public_key) {
-                        Ok(()) => {
-                            main.set_status("public key copied to clipboard; clears in 2 minutes")
-                        }
+                        Ok(()) => main
+                            .set_status("Key public key copied to clipboard; clears in 2 minutes"),
                         Err(e) => main.set_error(e.to_string()),
                     }
                 } else {
@@ -2229,9 +2228,8 @@ impl App {
             KeyCode::Char('y') => {
                 if let Some(k) = main.selected_key().cloned() {
                     match self.clipboard.copy(&k.private_key) {
-                        Ok(()) => {
-                            main.set_status("private key copied to clipboard; clears in 2 minutes")
-                        }
+                        Ok(()) => main
+                            .set_status("Key private key copied to clipboard; clears in 2 minutes"),
                         Err(e) => main.set_error(e.to_string()),
                     }
                 } else {

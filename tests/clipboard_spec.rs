@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -40,12 +40,37 @@ impl Clock for FakeClock {
     }
 }
 
+#[derive(Default)]
+struct Gate {
+    released: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn wait(&self) {
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.cv.wait(released).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+}
+
 struct FakeBackend {
     name: &'static str,
     available: AtomicBool,
     fail_write: AtomicBool,
     fail_clear: AtomicBool,
-    hang_write: Mutex<Option<Duration>>,
+    write_gate: Mutex<Option<Arc<Gate>>>,
+    content: Mutex<Option<String>>,
     writes: Mutex<Vec<String>>,
     clears: AtomicUsize,
 }
@@ -57,7 +82,8 @@ impl FakeBackend {
             available: AtomicBool::new(true),
             fail_write: AtomicBool::new(false),
             fail_clear: AtomicBool::new(false),
-            hang_write: Mutex::new(None),
+            write_gate: Mutex::new(None),
+            content: Mutex::new(None),
             writes: Mutex::new(Vec::new()),
             clears: AtomicUsize::new(0),
         })
@@ -85,8 +111,14 @@ impl FakeBackend {
         self.fail_write.store(fail, Ordering::SeqCst);
     }
 
-    fn set_hang_write(&self, hang: Option<Duration>) {
-        *self.hang_write.lock().unwrap() = hang;
+    fn block_writes(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *self.write_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    fn content(&self) -> Option<String> {
+        self.content.lock().unwrap().clone()
     }
 }
 
@@ -100,13 +132,15 @@ impl ClipboardBackend for FakeBackend {
     }
 
     fn write(&self, text: &str) -> Result<(), String> {
-        if let Some(delay) = *self.hang_write.lock().unwrap() {
-            std::thread::sleep(delay);
+        let gate = self.write_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.wait();
         }
         if self.fail_write.load(Ordering::SeqCst) {
             return Err("write failed".into());
         }
         self.writes.lock().unwrap().push(text.to_owned());
+        *self.content.lock().unwrap() = Some(text.to_owned());
         Ok(())
     }
 
@@ -115,7 +149,21 @@ impl ClipboardBackend for FakeBackend {
         if self.fail_clear.load(Ordering::SeqCst) {
             return Err("clear failed".into());
         }
+        *self.content.lock().unwrap() = None;
         Ok(())
+    }
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -215,7 +263,7 @@ fn repeated_copy_updates_backends_clears_stale_ones_and_resets_deadline() {
 fn hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline() {
     let clock = FakeClock::new();
     let hung = FakeBackend::available("hung");
-    hung.set_hang_write(Some(Duration::from_millis(800)));
+    let gate = hung.block_writes();
     let failing = FakeBackend::available("failing");
     failing.set_fail_write(true);
     let mut service = ClipboardService::new(
@@ -231,17 +279,28 @@ fn hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline(
     assert!(result.is_err());
     assert!(elapsed < Duration::from_millis(300), "elapsed: {elapsed:?}");
     assert!(!service.has_active_copy());
+    assert!(hung.writes().is_empty());
+    assert_eq!(hung.content(), None);
+
+    // A timed-out write that completes later must clear itself, never linger.
+    gate.release();
+    assert!(wait_until(|| hung.clear_count() >= 1));
+    assert_eq!(hung.writes(), vec!["hung-secret".to_string()]);
+    assert_eq!(hung.content(), None);
+    let cleanup_clears = hung.clear_count();
+
     clock.advance(Duration::from_secs(120));
     assert!(!service.poll_expiry());
-    assert_eq!(hung.clear_count(), 0);
+    assert_eq!(hung.clear_count(), cleanup_clears);
     assert_eq!(failing.clear_count(), 0);
+    assert_eq!(failing.content(), None);
 }
 
 #[test]
 fn hung_backend_does_not_prevent_other_backend_from_accepting_copy() {
     let clock = FakeClock::new();
     let hung = FakeBackend::available("hung");
-    hung.set_hang_write(Some(Duration::from_millis(800)));
+    let gate = hung.block_writes();
     let good = FakeBackend::available("good");
     let mut service = ClipboardService::new(
         vec![backend(&hung), backend(&good)],
@@ -253,12 +312,22 @@ fn hung_backend_does_not_prevent_other_backend_from_accepting_copy() {
     service.copy("secret").unwrap();
     assert!(started.elapsed() < Duration::from_millis(300));
     assert_eq!(good.writes(), vec!["secret".to_string()]);
+    assert_eq!(good.content(), Some("secret".to_string()));
+    assert!(hung.writes().is_empty());
     assert_eq!(hung.clear_count(), 0);
+
+    gate.release();
+    assert!(wait_until(|| hung.clear_count() >= 1));
+    assert_eq!(hung.writes(), vec!["secret".to_string()]);
+    assert_eq!(hung.content(), None);
+    let hung_clears = hung.clear_count();
+    assert_eq!(good.content(), Some("secret".to_string()));
 
     clock.advance(Duration::from_secs(120));
     assert!(service.poll_expiry());
     assert_eq!(good.clear_count(), 1);
-    assert_eq!(hung.clear_count(), 0);
+    assert_eq!(good.content(), None);
+    assert_eq!(hung.clear_count(), hung_clears);
 }
 
 struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
@@ -517,7 +586,7 @@ fn host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status() {
     assert_eq!(h.last_write(&h.native), HOST_SECRET);
     assert_eq!(h.last_write(&h.osc52), HOST_SECRET);
     let status = h.main_state().status.clone();
-    assert!(status.contains("copied"));
+    assert!(status.contains("Host password copied"));
     assert!(status.contains("2 minutes"));
     assert!(!status.contains(HOST_SECRET));
     assert!(!h.main_state().status_error);
@@ -527,7 +596,7 @@ fn host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status() {
     assert_eq!(h.last_write(&h.native), PUBLIC_SECRET);
     assert_eq!(h.last_write(&h.osc52), PUBLIC_SECRET);
     let status = h.main_state().status.clone();
-    assert!(status.contains("copied"));
+    assert!(status.contains("Key public key copied"));
     assert!(status.contains("2 minutes"));
     assert!(!status.contains(PUBLIC_SECRET));
     assert!(!h.main_state().status_error);
@@ -536,7 +605,7 @@ fn host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status() {
     assert_eq!(h.last_write(&h.native), PRIVATE_SECRET);
     assert_eq!(h.last_write(&h.osc52), PRIVATE_SECRET);
     let status = h.main_state().status.clone();
-    assert!(status.contains("copied"));
+    assert!(status.contains("Key private key copied"));
     assert!(status.contains("2 minutes"));
     assert!(!status.contains(PRIVATE_SECRET));
     assert!(!h.main_state().status_error);
