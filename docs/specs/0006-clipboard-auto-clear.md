@@ -4,7 +4,7 @@ Racktui sudah punya aksi copy untuk password Host dan Key, tetapi clipboard belu
 
 ## Solution
 
-Semua copy dari Racktui melewati satu layanan clipboard yang mencoba beberapa backend clipboard yang tersedia (native Wayland/X11 dan OSC 52 terminal), melaporkan berhasil/gagal dengan jujur, dan menjadwalkan pembersihan otomatis tepat 2 menit setelah copy terakhir. Copy ulang mengganti isi dan mereset hitungan 2 menit. Lock atau keluar aplikasi tetap membersihkan clipboard segera. Setelah 2 menit, clipboard dibersihkan tanpa perlu aksi pengguna, dan status bar memberi tahu hasilnya.
+Semua copy dari Racktui melewati satu layanan clipboard non-blocking yang mencoba beberapa backend clipboard yang tersedia (native Wayland/X11 dan OSC 52 terminal), melaporkan berhasil/gagal dengan jujur lewat event yang dipoll pada tick aplikasi, dan menjadwalkan pembersihan otomatis tepat 2 menit setelah copy terakhir dimulai. Copy ulang mengganti isi dan mereset hitungan 2 menit. Lock atau keluar aplikasi tetap membersihkan clipboard segera tanpa membekukan UI. Setelah 2 menit, clipboard dibersihkan tanpa perlu aksi pengguna, dan status bar memberi tahu hasilnya.
 
 ## User Stories
 
@@ -47,20 +47,21 @@ Semua copy dari Racktui melewati satu layanan clipboard yang mencoba beberapa ba
 
 ## Implementation Decisions
 
-- Introduce one clipboard service module as the single owner of copy/clear policy: it receives copy requests, chooses available backends, schedules a 120-second deadline from the last successful copy, and clears on expiry, lock, or quit. Views and key handlers never write clipboard escapes or spawn clipboard commands directly.
-- Clipboard backends are a system-boundary abstraction with a small contract: probe availability, write text, clear, and report success/failure without blocking the UI event loop indefinitely. Backend process execution is time-bounded; a hung `wl-copy`/`xclip`/`xsel` must not freeze the TUI.
+- Introduce one clipboard service module as the single owner of copy/clear policy: it receives non-blocking copy/clear requests, chooses available backends, schedules a 120-second deadline, and clears on expiry, lock, or quit. Views and key handlers never write clipboard escapes or spawn clipboard commands directly. `ClipboardService::copy` returns immediately with a `CopyToken`; background coordinator/worker threads perform backend calls and publish `ClipboardEvent::{Copied, CopyFailed, Cleared}` results that the app polls on every tick. `clear`, expiry, lock, and quit dispatch background clears without waiting; `flush` is used only at shutdown with a bounded wait so the process can still complete an in-flight clear before exiting.
+- Clipboard backends are a system-boundary abstraction with a small contract: probe availability, write text, clear, and report success/failure without blocking the UI event loop indefinitely. Backend process execution is time-bounded; a hung `wl-copy`/`xclip`/`xsel` must not freeze the TUI. Per-backend read/write operation locks plus monotonically increasing copy generations and active-backend ownership ensure a timed-out old worker cannot leave an old secret untracked or wipe newly accepted content without coherent cleared-state tracking; a stale write that completes late always self-clears, and if it overwrites a newer accepted copy the service clears that backend and disarms/reports cleared state rather than leaving an untracked secret.
 - Backend candidates on Linux:
   - Wayland native clipboard via `wl-copy` when a Wayland session is available, with clear via empty write/`--clear`.
   - X11 native clipboard via `xclip` or `xsel` when an X display is available, with clear via empty input/`--clear`.
   - OSC 52 terminal escape written to the terminal output, with clear via empty OSC 52 payload.
   All usable candidates are attempted for a copy (not first-success-only) so terminal fallback and native tooling cover each other; the service records which backends accepted the write. Clear is sent to every backend that accepted. Copy succeeds if at least one backend accepted; otherwise an error is surfaced and no deadline is armed.
-- Clipboard content is written from the caller-supplied value and not retained in the service after the backend write; only active backend markers and the expiry timestamp remain. Status/error messages never include the copied text. Existing secret exposure/reveal behavior in the TUI is unchanged.
-- Auto-clear deadline is a fixed 120 seconds from the most recent successful copy; it is independent of the auto-lock setting. Repeated copy replaces content and resets the deadline. The main loop's periodic tick (or an equivalent timer owned by the app) polls the service so expiry fires automatically while the app remains running, within one tick of the deadline.
+- Clipboard content is moved from the caller-supplied value into per-backend workers and dropped after each backend write returns; the service stores no payload, only backend handles, active-generation ownership markers, and the expiry timestamp. Events, errors, status, and metadata never include the copied text. Existing secret exposure/reveal behavior in the TUI is unchanged.
+- Auto-clear deadline is a fixed 120 seconds measured from copy initiation (`clock.now()` captured before backend work), not from when a slow backend finishes; it is independent of the auto-lock setting. Repeated copy replaces content and resets the deadline from its own initiation time. The main loop's periodic tick polls the service so expiry fires automatically while the app remains running, within one tick of the deadline. Slow or timed-out writes therefore cannot extend expiry past 120 seconds from copy initiation.
 - Lock and quit call the service's immediate clear (before dropping Vault data where applicable); the pending deadline is cancelled after clear. Clear is idempotent and safe with no active copy.
 - Because OSC 52 is write-only and native clipboard ownership cannot be observed uniformly, expiry clear is unconditional while a Racktui copy is active; clearing replaces current clipboard content with empty content. This guarantees secret removal at the cost of possibly clearing another app's content copied inside the 2-minute window; documented as an explicit trade-off.
-- Status feedback: successful copy sets a non-secret status message such as copied/clears in 2 minutes; auto-clear sets a concise cleared message; backend failure sets an error status without secret content. Status text uses terms Host, Key, Vault consistently with the glossary.
+- Status feedback: successful copy sets one of the non-secret glossary statuses "Host password copied to clipboard; clears in 2 minutes", "Key public copied to clipboard; clears in 2 minutes", or "Key private copied to clipboard; clears in 2 minutes"; while pending it shows a non-secret copying message ("copying Host password...", "copying Key public...", "copying Key private..."); auto-clear or stale-cleanup clearing sets "clipboard cleared"; backend failure sets an error status ("clipboard copy failed: all backends failed") without secret content. Status text uses glossary terms Host and Key without awkward "Key public key" repetition.
 - Existing copy entry points (Host password, Key public key, Key private key) are rewired to the clipboard service and keep their existing shortcuts/action buttons. No new clipboard UX beyond the reported status and lifecycle is required.
-- Clipboard backend tooling is optional at runtime; no hard dependency is added to the application or Debian package. The service detects tools/session availability at call time or caches availability per session without failing startup when they are missing.
+- Clipboard backend tooling is optional at runtime; no hard dependency is added to the application or Debian package (`Depends` stays `libc6`/`libgcc-s1`; `wl-clipboard`/`xclip`/`xsel` remain optional detection). The service detects tools/session availability at call time without failing startup when they are missing, and a no-backend/headless copy fails cleanly with no deadline.
+- Public test seam: `ClipboardService::new(backends, clock)`/`with_timeout` accept injected `ClipboardBackend` and `Clock` implementations; `copy -> CopyToken`, `poll_event`/`poll_events`, `clear`, `poll_expiry`, `has_active_copy`, and `flush` expose deterministic lifecycle behavior without touching the real clipboard or wall clock.
 
 ## Testing Decisions
 
@@ -68,15 +69,18 @@ Semua copy dari Racktui melewati satu layanan clipboard yang mencoba beberapa ba
 - One new seam is proposed: the public clipboard service interface with injected backend implementations and injected time. Backends are faked at the system boundary (recording writes/clears and simulating availability/failure/hang); tests do not depend on a real Wayland/X11 session or terminal OSC 52 support.
 - Test cases to cover at this seam:
   - copy writes the text to every available backend and arms a deadline of 120 seconds;
-  - content is not cleared before 120 seconds and is cleared exactly when the clock reaches 120 seconds;
-  - repeated copy updates backends and resets the deadline to 120 seconds from the new copy;
-  - lock/quit call immediate clear and cancel the pending deadline;
+  - content is not cleared before 120 seconds and is cleared exactly when the clock reaches 120 seconds, including when a slow backend call advances fake time before returning;
+  - repeated copy updates backends and resets the deadline to 120 seconds from the new copy, clearing stale backends;
+  - lock/quit call immediate clear and cancel the pending deadline without blocking the key handler; expiry tick also dispatches clear non-blockingly;
   - clear sends empty content to every backend that accepted the copy (including mixed native + OSC 52);
   - fallback combinations: native unavailable/OSC 52 accepted; native accepted/OSC 52 unavailable; all backends fail -> copy fails, no deadline armed, no later clear;
+  - no-backend/headless copy fails cleanly without crash or deadline;
   - clear is idempotent with no active copy and after deadline expiry;
-  - status/result metadata never contains the copied payload;
+  - events/errors/status metadata never contain the copied payload and the service stores no payload after dispatch;
+  - timed-out/rapid-copy late-write race: copy A hangs, copy B succeeds, releasing A never leaves secret A and leaves B or coherent cleared state without untracked active deadline;
   - hung/failing backend returns failure/timeout without blocking the service's caller;
-  - existing Host/Key copy actions trigger the service at their current UI seams (verified via existing app-level behavior or a thin integration boundary without rewriting UI tests).
+  - terminal-tab open/close, tab focus, and module switches while unlocked do not cancel the pending clear deadline;
+  - existing Host/Key copy actions trigger the service at their current UI seams.
 - Prior art: existing integration specs for Vault, Storage, Domain, and SSH/SFTP/Tunnel boundary use public seams and injected/fake external boundaries; this seam follows the same pattern with a fake clipboard backend and deterministic clock instead of real OS clipboard.
 - Optional manual/PTY smoke check with a real terminal supporting OSC 52 can validate the terminal path, but is not the only automated gate; automated tests must pass headless.
 
@@ -99,20 +103,28 @@ Semua copy dari Racktui melewati satu layanan clipboard yang mencoba beberapa ba
 
 ## Test Mapping
 
-All tests live in `tests/clipboard_spec.rs` at the `racktui::clipboard` public seam (plus the `App` boundary for Host/Key integration).
+All tests live in `tests/clipboard_spec.rs` at the `racktui::clipboard` public seam (plus the `App` boundary for Host/Key and TUI lifecycle integration). Every service test injects fake backends and a fake clock through `ClipboardService::new`/`with_timeout`, proving the public injectable seam (user story 31).
 
-- `copy_writes_every_available_backend_and_arms_120s_deadline` — user stories 1–3, 7–10, 13, 32; all usable backends attempted, unavailable skipped, copy arms 120s deadline.
-- `content_stays_until_120s_then_clears_at_exactly_120s` — user stories 4–6, 14, 24, 32; usable at 119s, clears at exactly 120s, idempotent expiry poll.
-- `repeated_copy_updates_backends_clears_stale_ones_and_resets_deadline` — user stories 5, 19, 28; repeated copy resets deadline and clears backends that no longer accept the new value.
-- `fallback_combinations_cover_native_and_osc52` — user stories 7–10, 22, 33; native unavailable/OSC 52 accepted and native accepted/OSC 52 unavailable.
-- `all_backends_failing_returns_error_and_arms_no_deadline` — user stories 11, 12, 21; failure is non-secret and schedules no later clear.
-- `clear_targets_only_backends_that_accepted_and_is_idempotent` — user stories 17, 18; clear only accepted backends, idempotent with no active copy.
-- `both_native_and_osc52_are_cleared_at_deadline` — user stories 18, 24; mixed native + OSC 52 cleared at expiry.
-- `failed_repeated_copy_clears_old_value_and_disarms_deadline` — user stories 12, 19; failed replacement clears old value and cancels timer.
-- `hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline`, `hung_backend_does_not_prevent_other_backend_from_accepting_copy` — user stories 22, 23; bounded timeout, late completion self-clears without leaking, remaining backend succeeds.
+- `copy_writes_every_available_backend_and_arms_120s_deadline` — user stories 1–3, 7–10, 13, 31, 32; all usable backends attempted, unavailable skipped, copy arms 120s deadline.
+- `content_stays_until_120s_then_clears_at_exactly_120s` — user stories 4–6, 14, 24, 31, 32; usable at 119s, clears at exactly 120s, idempotent expiry poll.
+- `repeated_copy_updates_backends_clears_stale_ones_and_resets_deadline` — user stories 5, 19, 28, 31; repeated copy resets deadline and clears backends that no longer accept the new value.
+- `fallback_combinations_cover_native_and_osc52` — user stories 7–10, 22, 31, 33; native unavailable/OSC 52 accepted and native accepted/OSC 52 unavailable.
+- `all_backends_failing_returns_error_and_arms_no_deadline` — user stories 11, 12, 21, 31; failure is non-secret and schedules no later clear.
+- `clear_targets_only_backends_that_accepted_and_is_idempotent` — user stories 17, 18, 31; clear only accepted backends, idempotent with no active copy.
+- `both_native_and_osc52_are_cleared_at_deadline` — user stories 18, 24, 31; mixed native + OSC 52 cleared at expiry.
+- `failed_repeated_copy_clears_old_value_and_disarms_deadline` — user stories 12, 19, 31; failed replacement clears old value and cancels timer.
+- `hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline`, `hung_backend_does_not_prevent_other_backend_from_accepting_copy` — user stories 10–12, 17, 22, 23, 31, 33; dispatch returns immediately, bounded timeout/failure, late completion self-clears without leaking, remaining backend succeeds.
+- `copy_with_no_backends_fails_without_deadline_or_crash` — user stories 11, 12, 22, 31, 34; constructor starts without clipboard tools and a real headless/no-backend copy fails cleanly with no deadline; paired with Debian verifier rejecting any mandatory clipboard-tool dependency (see 0005 Test Mapping).
 - `osc52_writes_valid_base64_escape_and_empty_clear_escape` — user stories 9, 35; `\x1b]52;c;<base64>\x07` write and `\x1b]52;c;\x07` clear format.
-- `system_service_constructs_without_requiring_clipboard_tools` — user stories 34, optional runtime tool detection.
-- `host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status` — user stories 1–3, 13, 21, 26, 27; Host/Key copy shortcuts use service and show non-secret status.
+- `service_events_and_errors_never_contain_payload` — user stories 20, 21, 31; service keeps no payload metadata and events/errors/debug never contain copied text (payload lives only on backend workers until write returns).
+- `deadline_starts_at_copy_request_not_backend_completion` — user stories 4, 6, 23, 31, 32; fake clock advances during a blocked backend write and clear still happens at 120s from copy initiation.
+- `timed_out_copy_late_write_cannot_overwrite_newer_copy` — user stories 4, 19, 22, 23, 31; copy A hangs, copy B succeeds, releasing A leaves B or coherent cleared state with no old secret A and no stale success event/untracked deadline.
+- `host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status` — user stories 1–3, 13, 21, 26, 27, 31, 36; Host password/Key public/Key private shortcuts use service, glossary status wording, non-secret status.
 - `app_tick_auto_clears_at_120s_across_module_switch_even_with_auto_lock_disabled` — user stories 14, 24, 25, 28, 36; tick auto-clear persists across module switches independent of auto-lock.
+- `clipboard_lifecycle_survives_terminal_tab_focus_and_module_changes_while_unlocked` — user stories 24, 28, 29; opening/closing terminal tabs and switching focus/module while unlocked keeps the pending clear deadline intact.
 - `copy_failure_shows_non_secret_error_and_arms_no_deadline` — user stories 11, 12, 21; app status error hides payload and no timer armed.
-- `lock_clears_clipboard_immediately_and_cancels_pending_deadline`, `quit_clears_clipboard_immediately_and_cancels_pending_deadline` — user stories 15–17, 30; immediate clear on lock/quit cancels deadline.
+- `hanging_copy_does_not_block_key_handler` — user stories 22, 23; copy shortcut returns quickly while backends hang, later completes non-secretly.
+- `hanging_clear_does_not_block_tick_lock_or_quit` — user stories 16, 23, 24, 30; expiry tick, lock, and quit dispatch clears without blocking UI input; shutdown flushes bounded clear.
+- `lock_clears_clipboard_immediately_and_cancels_pending_deadline` — user stories 15, 17, 30; immediate clear on lock cancels deadline.
+- `quit_clears_clipboard_immediately_and_cancels_pending_deadline` — user stories 16, 17; immediate clear on quit cancels deadline.
+

@@ -1,2 +1,4 @@
 /target
 .impeccable
+__pycache__/
+*.pyc
