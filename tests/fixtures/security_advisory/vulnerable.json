@@ -1,0 +1,57 @@
+{
+  "database": {
+    "advisory-count": 1712,
+    "last-commit": "3231c6234257742c4c9db43aa07cf9eaad7f9279",
+    "last-updated": "2026-12-30T13:50:10+01:00"
+  },
+  "lockfile": {
+    "dependency-count": 123
+  },
+  "settings": {
+    "target_arch": [],
+    "target_os": [],
+    "severity": null,
+    "ignore": [],
+    "informational_warnings": ["unmaintained", "unsound", "notice"]
+  },
+  "vulnerabilities": {
+    "found": true,
+    "count": 1,
+    "list": [
+      {
+        "advisory": {
+          "id": "RUSTSEC-2026-0001",
+          "package": "vulnerable-crate",
+          "title": "Remote code execution when parsing input",
+          "description": "Fixture advisory for the Racktui security gate contract test.",
+          "date": "2026-01-15",
+          "aliases": ["CVE-2026-12345"],
+          "related": [],
+          "collection": "crates",
+          "categories": ["code-execution"],
+          "keywords": ["rce"],
+          "cvss": null,
+          "informational": null,
+          "references": [],
+          "source": null,
+          "url": null,
+          "withdrawn": null,
+          "license": "CC0-1.0",
+          "expect-deleted": false
+        },
+        "versions": {
+          "patched": [">= 1.2.4"],
+          "unaffected": []
+        },
+        "affected": null,
+        "package": {
+          "name": "vulnerable-crate",
+          "version": "1.2.3",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "dependencies": []
+        }
+      }
+    ]
+  },
+  "warnings": {}
+}

@@ -1,0 +1,9 @@
+# RustSec advisory policy for Racktui.
+#
+# Ignored advisories are allowed ONLY through this committed RustSec config.
+# Every entry requires a rationale in review (owner, why risk is accepted, expiry);
+# never pass ad-hoc --ignore flags in CI. Ignored IDs stay visible in the summary.
+
+[advisories]
+ignore = []
+informational_warnings = ["unmaintained", "unsound", "notice"]
