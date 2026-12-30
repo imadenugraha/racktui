@@ -71,13 +71,21 @@ cargo test --test security_advisory_spec
   annotations, and JSON report but do not fail the gate.
 - The gate owns ignore filtering from the committed `.cargo/audit.toml` policy
   at `<lockfile-dir>/.cargo/audit.toml` (falling back to the current directory
-  policy when the lockfile directory has none). `cargo-audit` is run from a
-  clean temporary working directory so repository config cannot pre-filter
-  findings; CI never passes ad-hoc `--ignore` flags. Ignored findings are still
-  reported in the summary and report with advisory ID, crate, installed version,
-  patched versions, and `ignored` status; they do not fail the gate. Every
-  ignored entry requires a documented rationale in review. Malformed policy
-  fails closed with exit code `2`.
+  policy when the lockfile directory has none). The format is a list of
+  advisory IDs:
+
+  ```toml
+  [advisories]
+  ignore = ["RUSTSEC-YYYY-NNNN"]
+  ```
+
+  `cargo-audit` is run from a clean temporary working directory so repository
+  config cannot pre-filter findings; CI never passes ad-hoc `--ignore` flags.
+  Ignored findings are still reported in the summary and report with advisory
+  ID, crate, installed version, patched versions, and `ignored` status; they do
+  not fail the gate. Every ignored entry requires a documented rationale in
+  review (owner, why the risk is accepted, expiry), not just the ID.
+  Malformed policy fails closed with exit code `2`.
 
 ## Workflow validation
 

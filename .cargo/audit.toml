@@ -6,6 +6,8 @@
 # still reports ignored findings with ID, crate, version, patched versions, and
 # ignored status in the summary and report; they are never silently hidden.
 
+# Format (add only reviewed entries):
+# ignore = ["RUSTSEC-YYYY-NNNN"]
 [advisories]
 ignore = []
 informational_warnings = ["unmaintained", "unsound", "notice"]
