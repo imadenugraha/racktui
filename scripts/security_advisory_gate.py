@@ -38,17 +38,27 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def write_summary(path: str | None, markdown: str) -> None:
-    if path:
+def write_summary(path: str | None, markdown: str) -> str | None:
+    if not path:
+        return None
+    try:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(markdown + "\n")
+    except OSError as exc:
+        return f"failed to write summary {path}: {exc}"
+    return None
 
 
-def write_report(path: str | None, document: dict) -> None:
-    if path:
+def write_report(path: str | None, document: dict) -> str | None:
+    if not path:
+        return None
+    try:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(document, handle, indent=2, sort_keys=True)
             handle.write("\n")
+    except OSError as exc:
+        return f"failed to write report {path}: {exc}"
+    return None
 
 
 def advisory_metadata(entry: dict) -> dict:
@@ -308,9 +318,7 @@ def emit_error_annotation(message: str) -> None:
 def finish_infrastructure_failure(args: argparse.Namespace, lockfile: Path, message: str) -> int:
     message = single_line(message)
     summary = render_error_summary(message, lockfile)
-    emit_error_annotation(message)
-    write_summary(args.summary, summary)
-    write_report(
+    report_error = write_report(
         args.report,
         {
             "schema_version": 1,
@@ -325,6 +333,12 @@ def finish_infrastructure_failure(args: argparse.Namespace, lockfile: Path, mess
             "error": message,
         },
     )
+    summary_error = write_summary(args.summary, summary)
+    emit_error_annotation(message)
+    print(f"security advisory gate: {message}", file=sys.stderr)
+    for error in (report_error, summary_error):
+        if error:
+            print(f"security advisory gate: {single_line(error)}", file=sys.stderr)
     print(summary)
     return EXIT_INFRASTRUCTURE
 
@@ -438,9 +452,7 @@ def main(argv: list[str]) -> int:
     summary_report = dict(report)
     summary_report["database"] = database
     summary = render_summary(summary_report, vulnerabilities, warnings, ignored)
-    emit_annotations(vulnerabilities, warnings)
-    write_summary(args.summary, summary)
-    write_report(
+    report_error = write_report(
         args.report,
         {
             "schema_version": 1,
@@ -455,6 +467,16 @@ def main(argv: list[str]) -> int:
             "error": None,
         },
     )
+    summary_error = None
+    if report_error is None:
+        summary_error = write_summary(args.summary, summary)
+    if report_error or summary_error:
+        return finish_infrastructure_failure(
+            args,
+            lockfile,
+            "; ".join(error for error in (report_error, summary_error) if error),
+        )
+    emit_annotations(vulnerabilities, warnings)
     print(summary)
     return exit_code
 

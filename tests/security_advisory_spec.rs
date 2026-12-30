@@ -726,6 +726,85 @@ fn online_mode_rejects_missing_database_commit_and_empty_advisories() {
     assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
 }
 
+#[test]
+fn output_write_failures_fail_closed_without_traceback() {
+    let dir = TestDir::new("output-summary-fail");
+    let bad_summary = dir.path().join("missing-summary-dir/summary.md");
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json").with_summary_path(&bad_summary),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(!bad_summary.exists());
+    assert!(
+        run.stderr().contains("failed to write") && run.stderr().contains("summary"),
+        "stderr:\n{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(run.stdout().contains("ERROR"));
+    let report = run
+        .report()
+        .expect("infrastructure failure report when only summary write fails");
+    assert_eq!(report["status"], "infrastructure_error");
+    assert_eq!(report["exit_code"], 2);
+
+    let dir = TestDir::new("output-report-fail");
+    let bad_report = dir.path().join("missing-report-dir/report.json");
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("vulnerable.json")
+            .with_fake_exit(1)
+            .with_report_path(&bad_report),
+    );
+    assert_eq!(
+        run.exit_code(),
+        2,
+        "report write failure must not become vulnerability exit code 1; stderr:\n{}",
+        run.stderr()
+    );
+    assert!(!bad_report.exists());
+    assert!(
+        run.stderr().contains("failed to write") && run.stderr().contains("report"),
+        "stderr:\n{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(run.summary().contains("ERROR"), "summary:\n{}", run.summary());
+    assert!(run.stdout().contains("ERROR"));
+
+    let dir = TestDir::new("output-directory-path");
+    let blocking_path = dir.path().join("summary-is-a-directory");
+    fs::create_dir_all(&blocking_path).unwrap();
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json").with_summary_path(&blocking_path),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(run.stdout().contains("ERROR"));
+
+    let dir = TestDir::new("output-infra-fail");
+    let bad_summary = dir.path().join("no-summary-dir/summary.md");
+    let bad_report = dir.path().join("no-report-dir/report.json");
+    let run = run_gate(
+        &dir,
+        GateOptions::default()
+            .with_fake_exit(1)
+            .with_env(
+                "FAKE_CARGO_STDERR",
+                "error: couldn't fetch advisory database: network unreachable",
+            )
+            .with_summary_path(&bad_summary)
+            .with_report_path(&bad_report),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(run.stderr().contains("write"), "stderr:\n{}", run.stderr());
+    assert!(run.stdout().contains("ERROR"));
+    assert!(run.stdout().contains("advisory database"));
+}
+
 fn read_repo_file(relative: &str) -> String {
     let path = repo_root().join(relative);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
