@@ -1,0 +1,128 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use racktui::storage::{InstanceLock, Paths, parse_config_template, write_private};
+
+struct TestPaths {
+    base: PathBuf,
+    paths: Paths,
+}
+
+impl TestPaths {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "racktui-test-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ));
+        let paths = Paths {
+            config_dir: base.join("config"),
+            data_dir: base.join("data"),
+        };
+        paths.ensure_dirs().unwrap();
+        Self { base, paths }
+    }
+}
+
+impl Drop for TestPaths {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+#[test]
+fn paths_layout_and_default_config() {
+    let t = TestPaths::new("layout");
+    assert_eq!(t.paths.vault(), t.paths.data_dir.join("vault"));
+    assert_eq!(t.paths.config(), t.paths.config_dir.join("config.toml"));
+    assert_eq!(t.paths.lock(), t.paths.data_dir.join("racktui.lock"));
+    assert!(t.paths.data_dir.is_dir());
+    assert!(t.paths.config_dir.is_dir());
+
+    let cfg = t.paths.load_config();
+    assert_eq!(cfg.auto_lock_secs, 300);
+    assert!(cfg.mouse);
+    assert_eq!(cfg.theme, "default");
+    assert!(cfg.last_local_dir.is_none());
+}
+
+#[test]
+fn config_overrides_and_defaults() {
+    let t = TestPaths::new("config");
+    fs::write(t.paths.config(), parse_config_template()).unwrap();
+    let cfg = t.paths.load_config();
+    assert_eq!(cfg.auto_lock_secs, 300);
+    assert!(cfg.mouse);
+
+    fs::write(
+        t.paths.config(),
+        "auto_lock_secs = 60\nmouse = false\ntheme = \"green\"\n",
+    )
+    .unwrap();
+    let cfg = t.paths.load_config();
+    assert_eq!(cfg.auto_lock_secs, 60);
+    assert!(!cfg.mouse);
+    assert_eq!(cfg.theme, "green");
+    assert!(cfg.last_local_dir.is_none());
+
+    fs::write(t.paths.config(), "not valid toml = [").unwrap();
+    let cfg = t.paths.load_config();
+    assert_eq!(cfg.auto_lock_secs, 300);
+}
+
+#[test]
+fn write_private_sets_0600_and_is_atomic() {
+    let t = TestPaths::new("write");
+    let path = t.paths.data_dir.join("secret.bin");
+    let tmp = path.with_extension("tmp");
+
+    write_private(&path, b"first-secret").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"first-secret");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!tmp.exists());
+
+    write_private(&path, b"second").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"second");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!tmp.exists());
+}
+
+#[test]
+fn backup_vault_copies_existing_vault() {
+    let t = TestPaths::new("backup");
+    assert!(t.paths.backup_vault().unwrap().is_none());
+
+    write_private(&t.paths.vault(), b"encrypted-vault-bytes").unwrap();
+    let backup = t.paths.backup_vault().unwrap().expect("backup path");
+    assert!(backup.starts_with(&t.paths.data_dir));
+    let name = backup.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("vault.bak-"));
+    assert_eq!(fs::read(&backup).unwrap(), b"encrypted-vault-bytes");
+    assert_eq!(
+        fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn instance_lock_is_exclusive_until_dropped() {
+    let t = TestPaths::new("lock");
+    let first = InstanceLock::acquire(&t.paths).unwrap();
+    assert!(InstanceLock::acquire(&t.paths).is_err());
+    drop(first);
+    let second = InstanceLock::acquire(&t.paths).unwrap();
+    drop(second);
+}
