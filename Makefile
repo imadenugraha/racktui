@@ -39,7 +39,10 @@ clean:
 deb:
 	@version=$$(cargo-deb --version 2>/dev/null || true); version=$${version##* }; \
 	test "$$version" = "$(CARGO_DEB_VERSION)" || { echo "error: cargo-deb $(CARGO_DEB_VERSION) required (found: $${version:-not installed}); install with: cargo install cargo-deb --version $(CARGO_DEB_VERSION) --locked" >&2; exit 1; }
-	$(CARGO) deb --locked
+	$(CARGO) deb --locked --profile release
+	@deb=$$(ls -t target/debian/racktui_*_*.deb 2>/dev/null | head -n 1); \
+	test -n "$$deb" || { echo "error: no .deb produced in target/debian" >&2; exit 1; }; \
+	python3 scripts/verify_deb.py "$$deb"
 
 deb-container:
 	$(CONTAINER) run --rm \
@@ -51,8 +54,11 @@ deb-container:
 		$(RUST_IMAGE) sh -euc '\
 			mkdir -p "$$HOME" /tmp/tools target/debian; \
 			cargo install cargo-deb --version $(CARGO_DEB_VERSION) --locked --root /tmp/tools; \
-			PATH="/tmp/tools/bin:$$PATH" cargo deb --locked; \
+			PATH="/tmp/tools/bin:$$PATH" cargo deb --locked --profile release; \
 			cp /tmp/target/debian/racktui_*.deb target/debian/'
+	@deb=$$(ls -t target/debian/racktui_*_*.deb 2>/dev/null | head -n 1); \
+	test -n "$$deb" || { echo "error: no .deb produced in target/debian" >&2; exit 1; }; \
+	python3 scripts/verify_deb.py "$$deb"
 
 deb-check:
 	@test -n "$(DEB)" || { echo "error: no .deb found; run 'make deb' or 'make deb-container' first" >&2; exit 1; }
@@ -73,7 +79,7 @@ help:
 		'fmt-check         Check formatting' \
 		'clippy            Run Clippy lints' \
 		'clean             Remove build artifacts' \
-		'deb               Build .deb locally with cargo-deb (3.8.0)' \
-		'deb-container     Build .deb on Debian 12 baseline in a container' \
+		'deb               Build and verify .deb locally with cargo-deb (3.8.0)' \
+		'deb-container     Build and verify .deb on Debian 12 baseline in a container' \
 		'deb-check         Verify produced .deb metadata, contents, and CLI behavior' \
-		'deb-check-container Verify .deb installs/removes cleanly on Debian 12 and 13'
+		'deb-check-container Run Debian tests and verify .deb installs/removes cleanly on Debian 12 and 13'

@@ -16,10 +16,14 @@ Server management TUI dalam satu terminal: simpan akses server di **Vault** tere
 ## Prasyarat
 
 - Linux/Unix dengan terminal TTY (kode memakai API Unix).
-- Toolchain Rust yang mendukung edition 2024 (Rust 1.85+).
+- Toolchain Rust 1.89+ (`Cargo.toml` menetapkan `rust-version = "1.89"` untuk edition 2024).
 - `make` opsional; semua target bisa dijalankan langsung dengan `cargo`.
 - Compiler C untuk build dependency native (mis. `ring`).
-- Untuk paket Debian: `cargo-deb` (target `deb`) atau Docker/Podman (target `deb-container`), Python 3.11+ (target `deb-check`).
+- Untuk paket Debian:
+  - `make deb`: `cargo-deb` 3.8.0 di host dan Python 3.11+ (verifikasi `.deb` otomatis dipanggil).
+  - `make deb-container`: Docker atau Podman dengan akses jaringan untuk image `rust:1.89.0-bookworm` dan crate, plus Python 3.11+ untuk verifikasi otomatis.
+  - `make deb-check`: Python 3.11+.
+  - `make deb-check-container` / `scripts/verify_deb_container.sh`: Docker atau Podman, `dpkg-deb` (paket `dpkg`) di host, Python 3.11+, serta akses jaringan untuk image, repository Debian, dan crate Rust.
 
 ## Build dan Jalankan
 
@@ -50,15 +54,15 @@ Binary debug ada di `target/debug/racktui`; build optimized dengan `make release
 | `fmt-check` | `cargo fmt --all -- --check` | Cek format tanpa mengubah file |
 | `clippy` | `cargo clippy --locked --all-targets` | Jalankan lint Clippy |
 | `clean` | `cargo clean` | Hapus artefak build |
-| `deb` | `cargo deb --locked` | Build paket `.deb` lokal dengan `cargo-deb` 3.8.0 |
-| `deb-container` | container `rust:1.89.0-bookworm` | Build `.deb` di baseline Debian 12 |
+| `deb` | `cargo deb --locked --profile release` + `verify_deb.py` | Build dan verifikasi `.deb` lokal dengan `cargo-deb` 3.8.0 |
+| `deb-container` | container `rust:1.89.0-bookworm` + `verify_deb.py` | Build dan verifikasi `.deb` di baseline Debian 12 |
 | `deb-check` | `scripts/verify_deb.py` | Verifikasi black-box metadata, isi, permission, dan CLI `.deb` |
-| `deb-check-container` | `scripts/verify_deb_container.sh` | Install/uji/purge `.deb` di `debian:bookworm` dan `debian:trixie` |
+| `deb-check-container` | `scripts/verify_deb_container.sh` | Jalankan Rust tests di Debian 12, lalu install/uji/purge `.deb` di `debian:bookworm` dan `debian:trixie` |
 | `help` | — | Tampilkan daftar target |
 
 ### Paket Debian
 
-Paket dibangun dari `[package.metadata.deb]` dengan `cargo-deb` 3.8.0, dependency terkunci (`--locked`), dan profil release pada baseline Debian 12 (bookworm) agar binary hanya memakai simbol glibc bookworm.
+Paket dibangun dari `[package.metadata.deb]` dengan `cargo-deb` 3.8.0, dependency terkunci (`--locked`), dan profil release pada baseline Debian 12 (bookworm) agar binary hanya memakai simbol glibc bookworm. `cargo-deb` 3.8.0 tidak menerima flag `--release`; profil release adalah default dan dipilih eksplisit lewat `--profile release` (yang menghasilkan build `cargo --release`).
 
 ```sh
 make deb-container        # baseline Debian 12: rust:1.89.0-bookworm, cargo-deb 3.8.0
@@ -66,7 +70,7 @@ make deb-check            # verifikasi artefak .deb tanpa Docker
 make deb-check-container  # uji install/CLI/PTY/purge di debian:bookworm + debian:trixie
 ```
 
-Artefak ditulis ke `target/debian/racktui_<version>_<arch>.deb` (native `amd64` atau `arm64`); `<version>` adalah versi Debian termasuk revisi, contoh `racktui_0.1.0-1_amd64.deb`. `make deb` membutuhkan `cargo-deb` 3.8.0 di host dan menolak versi lain; `make deb-container` hanya membutuhkan Docker/Podman dan jaringan untuk crate serta repository Debian, dan menginstal `cargo-deb` 3.8.0 yang di-pin di dalam container. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
+Artefak ditulis ke `target/debian/racktui_<version>_<arch>.deb` (native `amd64` atau `arm64`); `<version>` adalah versi Debian termasuk revisi, contoh `racktui_0.1.0-1_amd64.deb`. `make deb` dan `make deb-container` menjalankan `scripts/verify_deb.py` otomatis dan gagal bila paket rusak; target `deb-check`/`deb-check-container` tetap tersedia untuk memeriksa artefak yang sudah ada. `make deb` membutuhkan `cargo-deb` 3.8.0 dan Python 3.11+ di host serta menolak versi lain; `make deb-container` membutuhkan Docker/Podman, Python 3.11+, dan jaringan, lalu menginstal `cargo-deb` 3.8.0 yang di-pin di dalam container. `make deb-check-container` membutuhkan `dpkg-deb` di host (untuk pemeriksaan artefak), Python 3.11+, serta Docker/Podman dan jaringan; script container menjalankan `cargo test --locked --all-targets` di Debian 12 (`rust:1.89.0-bookworm`) lebih dulu, lalu memeriksa metadata/isi paket terhadap nilai yang dibaca dari `Cargo.toml` dan menguji install/CLI/PTY/remove/purge di `debian:bookworm` dan `debian:trixie`. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
 
 Install di Debian; `apt install` menyelesaikan dependency runtime (`libc6`, `libgcc-s1`):
 
@@ -77,9 +81,9 @@ racktui --help
 man racktui
 ```
 
-Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan `/usr/share/doc/racktui/copyright`. Paket tidak membawa config, Vault, key, service, atau maintainer script dan tidak memasang bit setuid. `apt remove`/`apt purge` tidak membuat, mengubah, atau menghapus state pengguna di `~/.config/racktui/config.toml` dan `~/.local/share/racktui/vault`.
+Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan `/usr/share/doc/racktui/copyright` (opsional `changelog.Debian.gz` bila tooling menghasilkannya). Paket tidak membawa config, Vault, key, service, atau maintainer script dan tidak memasang bit setuid. `apt remove`/`apt purge` tidak membuat, mengubah, atau menghapus state pengguna di `~/.config/racktui/config.toml` dan `~/.local/share/racktui/vault`.
 
-`make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends` termasuk `libc6` dan `libgcc-s1`), nama artefak `racktui_<version>_<arch>.deb`, isi paket, mode/owner root untuk file dan direktori (755, tanpa setuid/setgid), ketiadaan config/Vault/maintainer script, library `NEEDED` binary terhadap `Depends` (tanpa OpenSSL/Rust), serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh` di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata/isi/permission, uji CLI tanpa TTY dengan HOME/XDG pengguna yang sudah ada, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get remove` dan `apt-get purge` serta memastikan file state XDG pengguna (`~/.config/racktui/config.toml`, `~/.local/share/racktui/vault`, sentinel) tetap utuh.
+`make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends` termasuk `libc6` dan `libgcc-s1`), nama artefak `racktui_<version>_<arch>.deb`, isi paket (termasuk `changelog.Debian.gz` opsional), mode/owner root untuk file dan direktori (755, tanpa setuid/setgid), ketiadaan config/Vault/maintainer script, library `NEEDED` binary terhadap `Depends` (tanpa OpenSSL/Rust), serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh`: pertama menjalankan `cargo test --locked --all-targets` di Debian 12 (`rust:1.89.0-bookworm`), memverifikasi `.deb` terhadap `Cargo.toml` sebagai sumber ekspektasi independen (versi, revisi, maintainer) plus arsitektur host, lalu di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata terpasang/isi/permission, uji CLI tanpa TTY dengan HOME/XDG pengguna yang sudah ada, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get remove` dan `apt-get purge` serta memastikan file state XDG pengguna (`~/.config/racktui/config.toml`, `~/.local/share/racktui/vault`, sentinel) tetap utuh.
 
 ### CLI
 

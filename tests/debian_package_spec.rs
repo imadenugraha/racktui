@@ -385,6 +385,10 @@ fn invalid_deb_artifacts_are_rejected_by_black_box_verifier() {
     cases.push(("forbidden-dependency", spec));
 
     let mut spec = valid_deb_spec();
+    spec["control"]["Depends"] = serde_json::json!("libc6 (>= 2.34), libgcc-s1, wl-clipboard");
+    cases.push(("forbidden-clipboard-dependency", spec));
+
+    let mut spec = valid_deb_spec();
     spec["control"]["Version"] = serde_json::json!(format!("{FIXTURE_VERSION}-9"));
     cases.push(("bad-version", spec));
 
@@ -451,7 +455,7 @@ fn verifier_checks_elf_needed_libraries_against_declared_depends() {
 }
 
 #[test]
-fn container_verifier_rejects_missing_inputs_before_starting_engine() {
+fn container_verifier_validates_manifest_expectations_before_starting_engine() {
     let script = repo_root().join("scripts/verify_deb_container.sh");
     assert!(
         fs::metadata(&script).unwrap().permissions().mode() & 0o111 != 0,
@@ -461,12 +465,33 @@ fn container_verifier_rejects_missing_inputs_before_starting_engine() {
     assert!(!no_args.status.success());
     assert!(!String::from_utf8_lossy(&no_args.stderr).trim().is_empty());
 
-    let missing = Command::new("sh")
+    if !command_available("dpkg-deb", "--version") {
+        return;
+    }
+    let dir = TestDir::new("container-script");
+    let _manifest = fixture_manifest(&dir);
+    let deb = write_deb_fixture(&dir, "valid", &valid_deb_spec());
+
+    let else_manifest = dir.path().join("other-Cargo.toml");
+    fs::write(
+        &else_manifest,
+        "[package]\nname = \"racktui\"\nversion = \"9.9.9\"\nauthors = [\"Fixture Maintainer <fixture@example.com>\"]\n[package.metadata.deb]\nmaintainer = \"Fixture Maintainer <fixture@example.com>\"\nrevision = \"1\"\n",
+    )
+    .unwrap();
+    let run = Command::new("sh")
         .arg(&script)
-        .arg("/definitely/not/a/racktui.deb")
+        .arg(&deb)
+        .env("MANIFEST", &else_manifest)
         .env("CONTAINER", "/bin/false")
         .output()
-        .unwrap();
-    assert!(!missing.status.success());
-    assert!(!String::from_utf8_lossy(&missing.stderr).trim().is_empty());
+        .expect("run container verifier with mismatched manifest");
+    assert!(
+        !run.status.success(),
+        "container verifier must reject artifact that disagrees with manifest expectations"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("filename") || stderr.contains("9.9.9") || stderr.contains("Version"),
+        "expected independent metadata rejection, got stderr: {stderr}"
+    );
 }

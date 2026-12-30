@@ -45,7 +45,15 @@ REQUIRED_FILES = {
 }
 OPTIONAL_FILES = {"usr/share/doc/racktui/changelog.Debian.gz"}
 ALLOWED_CONTROL_FILES = {"control", "md5sums"}
-FORBIDDEN_DEP_PREFIXES = ("libssl", "openssl", "cargo", "rustc")
+FORBIDDEN_DEP_PREFIXES = (
+    "libssl",
+    "openssl",
+    "cargo",
+    "rustc",
+    "wl-clipboard",
+    "xclip",
+    "xsel",
+)
 HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
 
 
