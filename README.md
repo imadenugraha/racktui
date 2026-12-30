@@ -153,7 +153,7 @@ Dokumentasi proyek:
 - Master Password tidak disimpan dan tidak dapat dipulihkan; Backup Code adalah satu-satunya jalur pemulihan.
 - Vault ditulis atomik dengan permission `0600`; core dump dinonaktifkan.
 - Saat Vault terkunci, semua sesi, tunnel, dan transfer diputus.
-- Copy ke clipboard mencoba semua backend yang tersedia: Wayland (`wl-copy`), X11 (`xclip`/`xsel`), dan fallback OSC 52. Clipboard dibersihkan otomatis 2 menit setelah copy terakhir, atau segera saat Vault lock/aplikasi keluar. Timer berjalan selama aplikasi terbuka dan pembersihan menimpa isi clipboard aktif (trade-off yang disengaja).
+- Copy ke clipboard mencoba semua backend yang tersedia: Wayland (`wl-copy`), X11 (`xclip`/`xsel`), dan fallback OSC 52. Operasi copy/clear berjalan di background sehingga backend yang lambat/menggantung tidak membekukan input keyboard; timer 2 menit dimulai saat copy diminta, dan clipboard dibersihkan otomatis 2 menit setelah copy terakhir atau segera saat Vault lock/aplikasi keluar. Timer berjalan selama aplikasi terbuka dan pembersihan menimpa isi clipboard aktif (trade-off yang disengaja).
 - File Export tidak membawa Backup Code dan dienkripsi dengan passphrase terpisah.
 
 ## Lisensi

@@ -32,6 +32,7 @@ Spec-Driven Development rule for this repository:
 - [0002-storage.md](0002-storage.md) — paths, config, atomic writes, backups, lock
 - [0003-domain.md](0003-domain.md) — host filtering, tags/ports, known hosts, tunnels
 - [0004-ssh-boundary.md](0004-ssh-boundary.md) — SSH auth, PTY, SFTP, tunnels
+- [0005-debian-package.md](0005-debian-package.md) — Debian package build, CLI flags, verification
 - [0006-clipboard-auto-clear.md](0006-clipboard-auto-clear.md) — clipboard backends, fallback, 2-minute auto-clear
 
 ## Adding a change
