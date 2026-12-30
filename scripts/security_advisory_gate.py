@@ -462,7 +462,9 @@ def finish_infrastructure_failure(args: argparse.Namespace, lockfile: Path, mess
     print(f"security advisory gate: {message}", file=sys.stderr)
     for error in (report_error, summary_error):
         if error:
-            print(f"security advisory gate: {single_line(error)}", file=sys.stderr)
+            line = single_line(error)
+            if line not in message:
+                print(f"security advisory gate: {line}", file=sys.stderr)
     print(summary)
     return EXIT_INFRASTRUCTURE
 

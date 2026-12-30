@@ -791,6 +791,12 @@ fn output_write_failures_fail_closed_without_traceback() {
         "stderr:\n{}",
         run.stderr()
     );
+    assert_eq!(
+        run.stderr().matches("failed to write summary").count(),
+        1,
+        "stderr should report the summary write failure once:\n{}",
+        run.stderr()
+    );
     assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
     assert!(run.stdout().contains("ERROR"));
     let report = run
@@ -817,6 +823,12 @@ fn output_write_failures_fail_closed_without_traceback() {
     assert!(
         run.stderr().contains("failed to write") && run.stderr().contains("report"),
         "stderr:\n{}",
+        run.stderr()
+    );
+    assert_eq!(
+        run.stderr().matches("failed to write report").count(),
+        1,
+        "stderr should report the report write failure once:\n{}",
         run.stderr()
     );
     assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
