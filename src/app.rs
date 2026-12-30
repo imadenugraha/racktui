@@ -15,7 +15,7 @@ use russh::keys::{Algorithm, PrivateKey};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
-use crate::clipboard::ClipboardService;
+use crate::clipboard::{ClipboardEvent, ClipboardService, CopyToken};
 use crate::crypto::{Envelope, MIN_PASSWORD_LEN, VaultKey, create_export, create_vault};
 use crate::domain::{parse_port, parse_tags, trust_known_host, validate_tunnel};
 use crate::forms::*;
@@ -409,6 +409,11 @@ impl MainState {
     }
 }
 
+struct PendingCopy {
+    token: CopyToken,
+    success_status: &'static str,
+}
+
 pub struct App {
     pub paths: Paths,
     pub config: Config,
@@ -417,6 +422,7 @@ pub struct App {
     pub should_quit: bool,
     pub click_zones: Vec<(Rect, ClickAction)>,
     clipboard: ClipboardService,
+    pending_copy: Option<PendingCopy>,
 }
 
 impl App {
@@ -450,6 +456,7 @@ impl App {
             should_quit: false,
             click_zones: Vec::new(),
             clipboard,
+            pending_copy: None,
         }
     }
 
@@ -480,6 +487,7 @@ impl App {
     pub fn enter_main(&mut self, unlocked: Unlocked) {
         let main = MainState::new(unlocked, &self.config);
         self.mode = Mode::Main(main);
+        self.pending_copy = None;
     }
 
     pub fn shutdown(&mut self) {
@@ -487,6 +495,14 @@ impl App {
             main.close_all_network();
         }
         self.clipboard.clear();
+        self.pending_copy = None;
+        self.clipboard.flush();
+    }
+
+    fn request_quit(&mut self) {
+        self.clipboard.clear();
+        self.pending_copy = None;
+        self.should_quit = true;
     }
 
     fn lock(&mut self) {
@@ -494,6 +510,7 @@ impl App {
             main.close_all_network();
         }
         self.clipboard.clear();
+        self.pending_copy = None;
         let lock = match self.load_envelope() {
             Ok(_) => LockUi::Password {
                 kb: KbState::default(),
@@ -848,13 +865,11 @@ impl App {
                 if main.terminal_focus {
                     // goes to remote below
                 } else {
-                    self.clipboard.clear();
-                    self.should_quit = true;
+                    self.request_quit();
                     return;
                 }
             } else {
-                self.clipboard.clear();
-                self.should_quit = true;
+                self.request_quit();
                 return;
             }
         }
@@ -1024,8 +1039,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => {
-                self.clipboard.clear();
-                self.should_quit = true;
+                self.request_quit();
                 return;
             }
             KeyCode::Char('?') => {
@@ -1502,10 +1516,7 @@ impl App {
                     error: None,
                 });
             }
-            ClickAction::LockQuit => {
-                self.clipboard.clear();
-                self.should_quit = true;
-            }
+            ClickAction::LockQuit => self.request_quit(),
             ClickAction::LockCancel => {
                 let has_vault = self.paths.vault().exists();
                 self.mode = Mode::Lock(if has_vault {
@@ -1555,10 +1566,7 @@ impl App {
                 self.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
             }
             UiCommand::Lock => self.lock(),
-            UiCommand::Quit => {
-                self.clipboard.clear();
-                self.should_quit = true;
-            }
+            UiCommand::Quit => self.request_quit(),
             UiCommand::Help => {
                 if let Mode::Main(main) = &mut self.mode {
                     main.overlay = Overlay::Help;
@@ -2066,12 +2074,12 @@ impl App {
             KeyCode::Char('y') => {
                 if let Some(host) = main.selected_host().cloned() {
                     if let Some(pw) = host.password.filter(|p| !p.is_empty()) {
-                        match self.clipboard.copy(&pw) {
-                            Ok(()) => main.set_status(
-                                "Host password copied to clipboard; clears in 2 minutes",
-                            ),
-                            Err(e) => main.set_error(e.to_string()),
-                        }
+                        let token = self.clipboard.copy(&pw);
+                        self.pending_copy = Some(PendingCopy {
+                            token,
+                            success_status: "Host password copied to clipboard; clears in 2 minutes",
+                        });
+                        main.set_status("copying Host password...");
                     } else {
                         main.set_error("host has no stored password");
                     }
@@ -2216,22 +2224,24 @@ impl App {
             }
             KeyCode::Char('c') => {
                 if let Some(k) = main.selected_key().cloned() {
-                    match self.clipboard.copy(&k.public_key) {
-                        Ok(()) => main
-                            .set_status("Key public key copied to clipboard; clears in 2 minutes"),
-                        Err(e) => main.set_error(e.to_string()),
-                    }
+                    let token = self.clipboard.copy(&k.public_key);
+                    self.pending_copy = Some(PendingCopy {
+                        token,
+                        success_status: "Key public copied to clipboard; clears in 2 minutes",
+                    });
+                    main.set_status("copying Key public...");
                 } else {
                     main.set_error("no key selected");
                 }
             }
             KeyCode::Char('y') => {
                 if let Some(k) = main.selected_key().cloned() {
-                    match self.clipboard.copy(&k.private_key) {
-                        Ok(()) => main
-                            .set_status("Key private key copied to clipboard; clears in 2 minutes"),
-                        Err(e) => main.set_error(e.to_string()),
-                    }
+                    let token = self.clipboard.copy(&k.private_key);
+                    self.pending_copy = Some(PendingCopy {
+                        token,
+                        success_status: "Key private copied to clipboard; clears in 2 minutes",
+                    });
+                    main.set_status("copying Key private...");
                 } else {
                     main.set_error("no key selected");
                 }
@@ -3548,12 +3558,48 @@ impl App {
         }
     }
 
+    fn handle_clipboard_events(&mut self) {
+        for event in self.clipboard.poll_events() {
+            match event {
+                ClipboardEvent::Copied(token) => {
+                    if self
+                        .pending_copy
+                        .as_ref()
+                        .is_some_and(|pending| pending.token == token)
+                        && let Some(pending) = self.pending_copy.take()
+                        && let Mode::Main(main) = &mut self.mode
+                    {
+                        main.set_status(pending.success_status);
+                    }
+                }
+                ClipboardEvent::CopyFailed { token, error } => {
+                    if self
+                        .pending_copy
+                        .as_ref()
+                        .is_some_and(|pending| pending.token == token)
+                    {
+                        self.pending_copy = None;
+                        if let Mode::Main(main) = &mut self.mode {
+                            main.set_error(error.to_string());
+                        }
+                    }
+                }
+                ClipboardEvent::Cleared => {
+                    if let Mode::Main(main) = &mut self.mode {
+                        main.set_status("clipboard cleared");
+                    }
+                }
+            }
+        }
+    }
+
     pub fn on_tick(&mut self) {
         if self.clipboard.poll_expiry()
             && let Mode::Main(main) = &mut self.mode
         {
             main.set_status("clipboard cleared");
         }
+        self.handle_clipboard_events();
         if let Mode::Main(main) = &mut self.mode {
             if matches!(main.overlay, Overlay::None) && !main.pending_prompts.is_empty() {
                 if let Some(next) = main.pending_prompts.pop_front() {
