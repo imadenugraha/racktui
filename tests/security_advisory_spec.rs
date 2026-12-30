@@ -61,6 +61,7 @@ fn install_fake_cargo(bin_dir: &Path) {
         &bin_dir.join("cargo"),
         r#"#!/bin/sh
 if [ -n "${FAKE_CARGO_LOG:-}" ]; then
+    printf 'cwd=%s\n' "$PWD" >> "$FAKE_CARGO_LOG"
     printf '%s\n' "$*" >> "$FAKE_CARGO_LOG"
 fi
 if [ -n "${FAKE_CARGO_STDERR:-}" ]; then
@@ -74,36 +75,207 @@ exit "${FAKE_CARGO_EXIT:-0}"
     );
 }
 
+fn write_ignore_policy(dir: &TestDir, ids: &[&str]) {
+    let cargo_dir = dir.path().join(".cargo");
+    fs::create_dir_all(&cargo_dir).unwrap();
+    let items = ids
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    fs::write(
+        cargo_dir.join("audit.toml"),
+        format!("[advisories]\nignore = [{items}]\n"),
+    )
+    .unwrap();
+}
+
+fn run_git(db: &Path, args: &[&str], date: Option<&str>) -> Output {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(db)
+        .args(["-c", "user.name=Racktui Test"])
+        .args(["-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args);
+    if let Some(date) = date {
+        command.env("GIT_AUTHOR_DATE", date);
+        command.env("GIT_COMMITTER_DATE", date);
+    }
+    command.output().expect("run git")
+}
+
+fn init_uncommitted_git_db(dir: &TestDir, name: &str) -> PathBuf {
+    let db = dir.path().join(name);
+    fs::create_dir_all(&db).unwrap();
+    let output = run_git(&db, &["init", "-q"], None);
+    assert!(
+        output.status.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    db
+}
+
+fn init_advisory_git_db(dir: &TestDir, name: &str, commit_date: Option<&str>) -> PathBuf {
+    let db = init_uncommitted_git_db(dir, name);
+    fs::create_dir_all(db.join("crates")).unwrap();
+    fs::write(db.join("README.md"), "fixture advisory database\n").unwrap();
+    let output = run_git(&db, &["add", "."], None);
+    assert!(
+        output.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = run_git(&db, &["commit", "-q", "-m", "fixture advisory db"], commit_date);
+    assert!(
+        output.status.success(),
+        "git commit failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    db
+}
+
+fn git_output(db: &Path, args: &[&str]) -> String {
+    let output = run_git(db, args, None);
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+fn write_fixture_variant(
+    dir: &TestDir,
+    fixture_name: &str,
+    variant_name: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    let source = repo_root().join(FIXTURES).join(fixture_name);
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(source).unwrap()).unwrap();
+    edit(&mut value);
+    let output_path = dir.path().join(format!("{variant_name}.json"));
+    fs::write(&output_path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    output_path
+}
+
+struct GateOptions {
+    fixture: Option<String>,
+    stdout_file: Option<PathBuf>,
+    args: Vec<String>,
+    fake_exit: i32,
+    include_fake_cargo: bool,
+    env: Vec<(String, String)>,
+    summary_path: Option<PathBuf>,
+    report_path: Option<PathBuf>,
+}
+
+impl Default for GateOptions {
+    fn default() -> Self {
+        Self {
+            fixture: None,
+            stdout_file: None,
+            args: Vec::new(),
+            fake_exit: 0,
+            include_fake_cargo: true,
+            env: Vec::new(),
+            summary_path: None,
+            report_path: None,
+        }
+    }
+}
+
+impl GateOptions {
+    fn fixture(name: &str) -> Self {
+        Self {
+            fixture: Some(name.to_string()),
+            ..Self::default()
+        }
+    }
+
+    fn with_args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    fn with_fake_exit(mut self, code: i32) -> Self {
+        self.fake_exit = code;
+        self
+    }
+
+    fn without_fake_cargo(mut self) -> Self {
+        self.include_fake_cargo = false;
+        self
+    }
+
+    fn with_stdout_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.stdout_file = Some(path.into());
+        self
+    }
+
+    fn with_env(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.env.push((key.to_string(), value.into()));
+        self
+    }
+
+    fn with_summary_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.summary_path = Some(path.into());
+        self
+    }
+
+    fn with_report_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.report_path = Some(path.into());
+        self
+    }
+}
+
 struct GateRun {
     output: Output,
     summary: String,
     report: Option<serde_json::Value>,
 }
 
-fn run_gate(
-    dir: &TestDir,
-    fixture: Option<&str>,
-    extra_args: &[&str],
-    fake_exit: i32,
-    include_fake_cargo: bool,
-) -> GateRun {
-    run_gate_with_env(dir, fixture, extra_args, fake_exit, include_fake_cargo, &[])
+impl GateRun {
+    fn exit_code(&self) -> i32 {
+        self.output.status.code().expect("exit code")
+    }
+
+    fn stdout(&self) -> String {
+        String::from_utf8_lossy(&self.output.stdout).into_owned()
+    }
+
+    fn stderr(&self) -> String {
+        String::from_utf8_lossy(&self.output.stderr).into_owned()
+    }
+
+    fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    fn report(&self) -> Option<&serde_json::Value> {
+        self.report.as_ref()
+    }
 }
 
-fn run_gate_with_env(
-    dir: &TestDir,
-    fixture: Option<&str>,
-    extra_args: &[&str],
-    fake_exit: i32,
-    include_fake_cargo: bool,
-    extra_env: &[(&str, &str)],
-) -> GateRun {
+fn run_gate(dir: &TestDir, options: GateOptions) -> GateRun {
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let lockfile = dir.path().join("Cargo.lock");
     fs::write(&lockfile, "# fixture lockfile\nversion = 4\n").unwrap();
-    let summary_path = dir.path().join("summary.md");
-    let report_path = dir.path().join("report.json");
+    let summary_path = options
+        .summary_path
+        .unwrap_or_else(|| dir.path().join("summary.md"));
+    let report_path = options
+        .report_path
+        .unwrap_or_else(|| dir.path().join("report.json"));
     let log_path = dir.path().join("cargo.log");
 
     let mut command = Command::new(python3());
@@ -115,13 +287,13 @@ fn run_gate_with_env(
         .arg(&summary_path)
         .arg("--report")
         .arg(&report_path)
-        .args(extra_args)
+        .args(&options.args)
         .current_dir(repo_root())
         .env("GITHUB_ACTIONS", "true")
-        .env("FAKE_CARGO_EXIT", fake_exit.to_string())
+        .env("FAKE_CARGO_EXIT", options.fake_exit.to_string())
         .env("FAKE_CARGO_LOG", &log_path);
 
-    if include_fake_cargo {
+    if options.include_fake_cargo {
         install_fake_cargo(&bin_dir);
         let original_path = std::env::var("PATH").unwrap_or_default();
         command.env("PATH", format!("{}:{}", bin_dir.display(), original_path));
@@ -129,13 +301,16 @@ fn run_gate_with_env(
         command.env("PATH", &bin_dir);
     }
 
-    if let Some(fixture_name) = fixture {
+    if let Some(fixture_name) = options.fixture {
         command.env(
             "FAKE_CARGO_STDOUT",
             repo_root().join(FIXTURES).join(fixture_name),
         );
     }
-    for (key, value) in extra_env {
+    if let Some(stdout_file) = options.stdout_file {
+        command.env("FAKE_CARGO_STDOUT", stdout_file);
+    }
+    for (key, value) in options.env {
         command.env(key, value);
     }
 
@@ -151,33 +326,21 @@ fn run_gate_with_env(
     }
 }
 
-fn stdout(run: &GateRun) -> String {
-    String::from_utf8_lossy(&run.output.stdout).into_owned()
-}
-
-fn stderr(run: &GateRun) -> String {
-    String::from_utf8_lossy(&run.output.stderr).into_owned()
-}
-
-fn exit_code(run: &GateRun) -> i32 {
-    run.output.status.code().expect("exit code")
-}
-
 #[test]
 fn clean_lockfile_passes_with_clean_summary_and_report() {
     let dir = TestDir::new("clean");
-    let run = run_gate(&dir, Some("clean.json"), &[], 0, true);
+    let run = run_gate(&dir, GateOptions::fixture("clean.json"));
 
-    assert_eq!(exit_code(&run), 0, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("RustSec security advisory audit"));
-    assert!(run.summary.contains("PASS"));
-    assert!(run.summary.contains("No vulnerabilities"));
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("RustSec security advisory audit"));
+    assert!(run.summary().contains("PASS"));
+    assert!(run.summary().contains("No vulnerabilities"));
     assert!(
-        run.summary
+        run.summary()
             .contains("3231c6234257742c4c9db43aa07cf9eaad7f9279")
     );
 
-    let report = run.report.expect("JSON report artifact");
+    let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "pass");
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["vulnerabilities"].as_array().unwrap().len(), 0);
@@ -192,26 +355,29 @@ fn clean_lockfile_passes_with_clean_summary_and_report() {
 #[test]
 fn vulnerable_lockfile_fails_with_advisory_details_and_annotations() {
     let dir = TestDir::new("vulnerable");
-    let run = run_gate(&dir, Some("vulnerable.json"), &[], 1, true);
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("vulnerable.json").with_fake_exit(1),
+    );
 
-    assert_eq!(exit_code(&run), 1, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("FAIL"));
+    assert_eq!(run.exit_code(), 1, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("FAIL"));
     for expected in ["RUSTSEC-2026-0001", "vulnerable-crate", "1.2.3", ">= 1.2.4"] {
         assert!(
-            run.summary.contains(expected),
+            run.summary().contains(expected),
             "summary missing {expected}:\n{}",
-            run.summary
+            run.summary()
         );
     }
 
-    let out = stdout(&run);
+    let out = run.stdout();
     assert!(out.contains("::error"));
     assert!(out.contains("RUSTSEC-2026-0001"));
     assert!(out.contains("vulnerable-crate"));
     assert!(out.contains("1.2.3"));
     assert!(out.contains(">= 1.2.4"));
 
-    let report = run.report.expect("JSON report artifact");
+    let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "vulnerable");
     assert_eq!(report["exit_code"], 1);
     let vulnerabilities = report["vulnerabilities"].as_array().unwrap();
@@ -228,11 +394,11 @@ fn vulnerable_lockfile_fails_with_advisory_details_and_annotations() {
 #[test]
 fn warnings_are_reported_without_failing_the_gate() {
     let dir = TestDir::new("warnings");
-    let run = run_gate(&dir, Some("warning.json"), &[], 0, true);
+    let run = run_gate(&dir, GateOptions::fixture("warning.json"));
 
-    assert_eq!(exit_code(&run), 0, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("PASS"));
-    assert!(run.summary.contains("Warnings"));
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("PASS"));
+    assert!(run.summary().contains("Warnings"));
     for expected in [
         "RUSTSEC-2026-0003",
         "old-crate",
@@ -244,18 +410,18 @@ fn warnings_are_reported_without_failing_the_gate() {
         "yanked",
     ] {
         assert!(
-            run.summary.contains(expected),
+            run.summary().contains(expected),
             "summary missing {expected}:\n{}",
-            run.summary
+            run.summary()
         );
     }
 
-    let out = stdout(&run);
+    let out = run.stdout();
     assert!(out.contains("::warning"));
     assert!(out.contains("RUSTSEC-2026-0003"));
     assert!(out.contains("old-crate"));
 
-    let report = run.report.expect("JSON report artifact");
+    let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "pass");
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["vulnerabilities"].as_array().unwrap().len(), 0);
@@ -280,14 +446,14 @@ fn warnings_are_reported_without_failing_the_gate() {
 #[test]
 fn ignored_advisory_is_reported_as_ignored_and_passes() {
     let dir = TestDir::new("ignored");
-    let run = run_gate(&dir, Some("ignored.json"), &[], 0, true);
+    let run = run_gate(&dir, GateOptions::fixture("ignored.json"));
 
-    assert_eq!(exit_code(&run), 0, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("PASS"));
-    assert!(run.summary.contains("Ignored advisories"));
-    assert!(run.summary.contains("RUSTSEC-2026-0004"));
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("PASS"));
+    assert!(run.summary().contains("Ignored advisories"));
+    assert!(run.summary().contains("RUSTSEC-2026-0004"));
 
-    let report = run.report.expect("JSON report artifact");
+    let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "pass");
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["ignored"], serde_json::json!(["RUSTSEC-2026-0004"]));
@@ -297,24 +463,22 @@ fn ignored_advisory_is_reported_as_ignored_and_passes() {
 #[test]
 fn infrastructure_failures_fail_closed_with_distinct_exit_code() {
     let dir = TestDir::new("infra-db");
-    let run = run_gate_with_env(
+    let run = run_gate(
         &dir,
-        None,
-        &[],
-        1,
-        true,
-        &[(
-            "FAKE_CARGO_STDERR",
-            "error: couldn't fetch advisory database: network unreachable",
-        )],
+        GateOptions::default()
+            .with_fake_exit(1)
+            .with_env(
+                "FAKE_CARGO_STDERR",
+                "error: couldn't fetch advisory database: network unreachable",
+            ),
     );
-    assert_eq!(exit_code(&run), 2, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("ERROR"));
-    assert!(run.summary.contains("infrastructure"));
-    assert!(run.summary.contains("advisory database"));
-    assert!(stdout(&run).contains("::error"));
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(run.summary().contains("infrastructure"));
+    assert!(run.summary().contains("advisory database"));
+    assert!(run.stdout().contains("::error"));
     let report = run
-        .report
+        .report()
         .expect("JSON report artifact on infrastructure failure");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
@@ -328,26 +492,24 @@ fn infrastructure_failures_fail_closed_with_distinct_exit_code() {
     let dir = TestDir::new("infra-corrupt-json");
     let corrupt = dir.path().join("corrupt.json");
     fs::write(&corrupt, "{ not valid json").unwrap();
-    let corrupt_path = corrupt.to_str().unwrap().to_string();
-    let run = run_gate_with_env(
+    let run = run_gate(
         &dir,
-        None,
-        &[],
-        0,
-        true,
-        &[("FAKE_CARGO_STDOUT", &corrupt_path)],
+        GateOptions::default().with_env(
+            "FAKE_CARGO_STDOUT",
+            corrupt.to_str().unwrap().to_string(),
+        ),
     );
-    assert_eq!(exit_code(&run), 2, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("ERROR"));
-    let report = run.report.expect("JSON report artifact on corrupt output");
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    let report = run.report().expect("JSON report artifact on corrupt output");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
 
     let dir = TestDir::new("infra-missing-tool");
-    let run = run_gate(&dir, None, &[], 0, false);
-    assert_eq!(exit_code(&run), 2, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("ERROR"));
-    let report = run.report.expect("JSON report artifact on missing tool");
+    let run = run_gate(&dir, GateOptions::default().without_fake_cargo());
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    let report = run.report().expect("JSON report artifact on missing tool");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
     assert!(report["error"].as_str().unwrap().contains("cargo"));
@@ -356,25 +518,26 @@ fn infrastructure_failures_fail_closed_with_distinct_exit_code() {
 #[test]
 fn audit_uses_fresh_database_by_default_and_accepts_local_offline_snapshot() {
     let dir = TestDir::new("fresh-db");
-    let run = run_gate(&dir, Some("clean.json"), &[], 0, true);
-    assert_eq!(exit_code(&run), 0, "stderr: {}", stderr(&run));
+    let run = run_gate(&dir, GateOptions::fixture("clean.json"));
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
     let log = fs::read_to_string(dir.path().join("cargo.log")).unwrap();
     assert!(log.contains("audit --json --file"));
     assert!(!log.contains("--no-fetch"));
     assert!(!log.contains("--ignore"));
+    let repo_cwd = format!("cwd={}\n", repo_root().display());
+    assert!(
+        !log.contains(&repo_cwd),
+        "cargo audit must run from a clean cwd, not repo root:\n{log}"
+    );
 
     let dir = TestDir::new("offline-db");
-    let db = dir.path().join("advisory-db");
-    fs::create_dir_all(&db).unwrap();
+    let db = init_advisory_git_db(&dir, "advisory-db", None);
     let db_arg = db.to_str().unwrap().to_string();
     let run = run_gate(
         &dir,
-        Some("clean.json"),
-        &["--offline", "--db", &db_arg],
-        0,
-        true,
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &db_arg]),
     );
-    assert_eq!(exit_code(&run), 0, "stderr: {}", stderr(&run));
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
     let log = fs::read_to_string(dir.path().join("cargo.log")).unwrap();
     assert!(log.contains(&format!("--db {db_arg}")));
     assert!(log.contains("--no-fetch"));
@@ -384,15 +547,183 @@ fn audit_uses_fresh_database_by_default_and_accepts_local_offline_snapshot() {
     let missing_arg = missing.to_str().unwrap().to_string();
     let run = run_gate(
         &dir,
-        Some("clean.json"),
-        &["--offline", "--db", &missing_arg],
-        0,
-        true,
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &missing_arg]),
     );
-    assert_eq!(exit_code(&run), 2, "stderr: {}", stderr(&run));
-    assert!(run.summary.contains("ERROR"));
-    assert!(run.summary.contains("advisory database"));
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(run.summary().contains("advisory database"));
     assert!(!dir.path().join("cargo.log").exists());
+}
+
+#[test]
+fn offline_mode_rejects_empty_and_unversioned_databases() {
+    let dir = TestDir::new("offline-empty-db");
+    let empty = dir.path().join("empty-db");
+    fs::create_dir_all(&empty).unwrap();
+    let empty_arg = empty.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &empty_arg]),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary()
+            .to_lowercase()
+            .contains("advisory database"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(!dir.path().join("cargo.log").exists());
+
+    let dir = TestDir::new("offline-unversioned-db");
+    let unversioned = dir.path().join("unversioned-db");
+    fs::create_dir_all(&unversioned).unwrap();
+    fs::write(unversioned.join("README.md"), "not a git database\n").unwrap();
+    let unversioned_arg = unversioned.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &unversioned_arg]),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary()
+            .to_lowercase()
+            .contains("metadata"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(!dir.path().join("cargo.log").exists());
+
+    let dir = TestDir::new("offline-uncommitted-db");
+    let uncommitted = init_uncommitted_git_db(&dir, "uncommitted-db");
+    let uncommitted_arg = uncommitted.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json")
+            .with_args(["--offline", "--db", &uncommitted_arg]),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(!dir.path().join("cargo.log").exists());
+}
+
+#[test]
+fn offline_mode_rejects_stale_database_snapshot() {
+    let dir = TestDir::new("offline-stale-db");
+    let db = init_advisory_git_db(&dir, "advisory-db", Some("2020-01-01T00:00:00Z"));
+    let db_arg = db.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &db_arg]),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary().to_lowercase().contains("stale"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(!dir.path().join("cargo.log").exists());
+}
+
+#[test]
+fn offline_mode_rejects_empty_advisory_database_count() {
+    let dir = TestDir::new("offline-zero-count");
+    let db = init_advisory_git_db(&dir, "advisory-db", None);
+    let fixture = write_fixture_variant(&dir, "clean.json", "zero-count", |report| {
+        report["database"]["advisory-count"] = serde_json::json!(0);
+    });
+    let db_arg = db.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::default()
+            .with_stdout_file(fixture)
+            .with_args(["--offline", "--db", &db_arg]),
+    );
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary().to_lowercase().contains("advisory"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    let report = run.report().expect("JSON report artifact");
+    assert_eq!(report["status"], "infrastructure_error");
+    assert_eq!(report["exit_code"], 2);
+}
+
+#[test]
+fn offline_mode_records_git_database_metadata_when_tool_report_omits_it() {
+    let dir = TestDir::new("offline-metadata");
+    let db = init_advisory_git_db(&dir, "advisory-db", None);
+    let commit = git_output(&db, &["rev-parse", "HEAD"]);
+    let updated = git_output(&db, &["show", "-s", "--format=%cI", "HEAD"]);
+    let fixture = write_fixture_variant(&dir, "clean.json", "null-metadata", |report| {
+        report["database"]["last-commit"] = serde_json::Value::Null;
+        report["database"]["last-updated"] = serde_json::Value::Null;
+    });
+    let db_arg = db.to_str().unwrap().to_string();
+    let run = run_gate(
+        &dir,
+        GateOptions::default()
+            .with_stdout_file(fixture)
+            .with_args(["--offline", "--db", &db_arg]),
+    );
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("PASS"));
+    assert!(run.summary().contains(&commit), "summary:\n{}", run.summary());
+    assert!(run.summary().contains(&updated), "summary:\n{}", run.summary());
+    assert!(run.summary().contains("1712"), "summary:\n{}", run.summary());
+    let out = run.stdout();
+    assert!(out.contains(&commit), "stdout:\n{out}");
+    assert!(out.contains("1712"), "stdout:\n{out}");
+
+    let report = run.report().expect("JSON report artifact");
+    assert_eq!(report["database"]["last-commit"], commit);
+    assert_eq!(report["database"]["last-updated"], updated);
+    assert_eq!(report["database"]["advisory-count"], 1712);
+    assert!(report["tool_report"]["database"]["last-commit"].is_null());
+}
+
+#[test]
+fn online_mode_rejects_missing_database_commit_and_empty_advisories() {
+    let dir = TestDir::new("online-null-commit");
+    let fixture = write_fixture_variant(&dir, "clean.json", "null-commit", |report| {
+        report["database"]["last-commit"] = serde_json::Value::Null;
+    });
+    let run = run_gate(&dir, GateOptions::default().with_stdout_file(fixture));
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary().to_lowercase().contains("database"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    let report = run.report().expect("JSON report artifact");
+    assert_eq!(report["status"], "infrastructure_error");
+    assert_eq!(report["exit_code"], 2);
+
+    let dir = TestDir::new("online-zero-count");
+    let fixture = write_fixture_variant(&dir, "clean.json", "zero-count", |report| {
+        report["database"]["advisory-count"] = serde_json::json!(0);
+    });
+    let run = run_gate(&dir, GateOptions::default().with_stdout_file(fixture));
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary().to_lowercase().contains("advisory"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
 }
 
 fn read_repo_file(relative: &str) -> String {

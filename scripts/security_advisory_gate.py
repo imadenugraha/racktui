@@ -14,12 +14,18 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 EXIT_PASS = 0
 EXIT_VULNERABLE = 1
 EXIT_INFRASTRUCTURE = 2
+MAX_ADVISORY_DB_AGE_DAYS = 7
+
+
+class GateError(Exception):
+    """Infrastructure, tool, policy, or advisory database failure."""
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -74,6 +80,114 @@ def markdown_cell(value: object) -> str:
 def single_line(text: str, limit: int = 1000) -> str:
     compact = " ".join(text.split())
     return compact[:limit]
+
+
+def inspect_git_database(db_path: Path) -> dict:
+    try:
+        commit_result = subprocess.run(
+            ["git", "-C", str(db_path), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        updated_result = subprocess.run(
+            ["git", "-C", str(db_path), "show", "-s", "--format=%cI", "HEAD"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except OSError as exc:
+        raise GateError(f"failed to inspect advisory database metadata: {exc}") from exc
+
+    commit = commit_result.stdout.strip()
+    updated = updated_result.stdout.strip()
+    if (
+        commit_result.returncode != 0
+        or updated_result.returncode != 0
+        or not commit
+        or not updated
+    ):
+        detail = single_line(
+            commit_result.stderr
+            or updated_result.stderr
+            or "no git HEAD commit metadata"
+        )
+        raise GateError(
+            f"cannot determine advisory database version metadata for {db_path}: {detail}"
+        )
+    if len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit.lower()):
+        raise GateError(
+            f"invalid advisory database commit metadata for {db_path}: {commit!r}"
+        )
+    try:
+        datetime.fromisoformat(updated)
+    except ValueError as exc:
+        raise GateError(
+            f"invalid advisory database update timestamp for {db_path}: {updated!r}"
+        ) from exc
+    return {"last-commit": commit, "last-updated": updated}
+
+
+def prepare_offline_database(db_arg: str | None) -> tuple[Path, dict]:
+    if not db_arg:
+        raise GateError(
+            "offline mode requires --db pointing at a local advisory database snapshot"
+        )
+    db_path = Path(db_arg).expanduser().resolve()
+    if not db_path.is_dir():
+        raise GateError(f"local advisory database not found: {db_path}")
+    metadata = inspect_git_database(db_path)
+    updated = datetime.fromisoformat(metadata["last-updated"])
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - updated
+    if age > timedelta(days=MAX_ADVISORY_DB_AGE_DAYS):
+        raise GateError(
+            "local advisory database is stale: last updated "
+            f"{metadata['last-updated']} is older than "
+            f"{MAX_ADVISORY_DB_AGE_DAYS} days"
+        )
+    return db_path, metadata
+
+
+def resolve_database_metadata(report: dict, offline_metadata: dict | None) -> dict:
+    database = report.get("database")
+    if not isinstance(database, dict):
+        raise GateError("cargo audit report is missing advisory database metadata")
+    count = database.get("advisory-count")
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise GateError(
+            "cargo audit report has no advisory data (advisory-count must be positive)"
+        )
+    if offline_metadata is not None:
+        return {
+            "advisory-count": count,
+            "last-commit": offline_metadata["last-commit"],
+            "last-updated": offline_metadata["last-updated"],
+        }
+
+    commit = database.get("last-commit")
+    updated = database.get("last-updated")
+    if not isinstance(commit, str) or not commit.strip():
+        raise GateError(
+            "cargo audit report is missing non-null advisory database commit metadata"
+        )
+    if not isinstance(updated, str) or not updated.strip():
+        raise GateError(
+            "cargo audit report is missing advisory database update timestamp"
+        )
+    updated = updated.strip()
+    try:
+        datetime.fromisoformat(updated)
+    except ValueError as exc:
+        raise GateError(
+            f"invalid advisory database update timestamp in cargo audit report: {updated!r}"
+        ) from exc
+    return {
+        "advisory-count": count,
+        "last-commit": commit.strip(),
+        "last-updated": updated,
+    }
 
 
 def render_summary(
@@ -223,22 +337,20 @@ def main(argv: list[str]) -> int:
             args, lockfile, f"lockfile not found: {lockfile}"
         )
 
+    offline_metadata = None
+    if args.offline:
+        try:
+            db_path, offline_metadata = prepare_offline_database(args.db)
+        except GateError as exc:
+            return finish_infrastructure_failure(args, lockfile, str(exc))
+    else:
+        db_path = Path(args.db).expanduser().resolve() if args.db else None
+
     command = ["cargo", "audit", "--json", "--file", str(lockfile)]
     if args.offline:
-        if not args.db:
-            return finish_infrastructure_failure(
-                args,
-                lockfile,
-                "offline mode requires --db pointing at a local advisory database snapshot",
-            )
-        db_path = Path(args.db).expanduser().resolve()
-        if not db_path.is_dir():
-            return finish_infrastructure_failure(
-                args, lockfile, f"local advisory database not found: {db_path}"
-            )
         command.extend(["--db", str(db_path), "--no-fetch"])
-    elif args.db:
-        command.extend(["--db", str(Path(args.db).expanduser().resolve())])
+    elif db_path is not None:
+        command.extend(["--db", str(db_path)])
 
     try:
         process = subprocess.run(
@@ -279,6 +391,11 @@ def main(argv: list[str]) -> int:
             args, lockfile, f"cargo audit failed: {detail}"
         )
 
+    try:
+        database = resolve_database_metadata(report, offline_metadata)
+    except GateError as exc:
+        return finish_infrastructure_failure(args, lockfile, str(exc))
+
     settings = report.get("settings") if isinstance(report.get("settings"), dict) else {}
     raw_ignore = settings.get("ignore") if isinstance(settings.get("ignore"), list) else []
     ignored = [str(item) for item in raw_ignore]
@@ -318,7 +435,9 @@ def main(argv: list[str]) -> int:
 
     exit_code = EXIT_VULNERABLE if vulnerabilities else EXIT_PASS
     status = "vulnerable" if vulnerabilities else "pass"
-    summary = render_summary(report, vulnerabilities, warnings, ignored)
+    summary_report = dict(report)
+    summary_report["database"] = database
+    summary = render_summary(summary_report, vulnerabilities, warnings, ignored)
     emit_annotations(vulnerabilities, warnings)
     write_summary(args.summary, summary)
     write_report(
@@ -330,7 +449,7 @@ def main(argv: list[str]) -> int:
             "vulnerabilities": vulnerabilities,
             "warnings": warnings,
             "ignored": ignored,
-            "database": report.get("database"),
+            "database": database,
             "lockfile": report.get("lockfile"),
             "tool_report": report,
             "error": None,
