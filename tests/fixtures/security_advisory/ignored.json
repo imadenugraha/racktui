@@ -11,13 +11,47 @@
     "target_arch": [],
     "target_os": [],
     "severity": null,
-    "ignore": ["RUSTSEC-2026-0004"],
+    "ignore": [],
     "informational_warnings": ["unmaintained", "unsound", "notice"]
   },
   "vulnerabilities": {
-    "found": false,
-    "count": 0,
-    "list": []
+    "found": true,
+    "count": 1,
+    "list": [
+      {
+        "advisory": {
+          "id": "RUSTSEC-2026-0004",
+          "package": "ignored-crate",
+          "title": "Ignored vulnerability fixture",
+          "description": "Fixture advisory that must be filtered by the gate policy.",
+          "date": "2026-03-01",
+          "aliases": ["CVE-2026-44444"],
+          "related": [],
+          "collection": "crates",
+          "categories": ["code-execution"],
+          "keywords": ["ignored"],
+          "cvss": null,
+          "informational": null,
+          "references": [],
+          "source": null,
+          "url": null,
+          "withdrawn": null,
+          "license": "CC0-1.0",
+          "expect-deleted": false
+        },
+        "versions": {
+          "patched": [">= 2.0.1"],
+          "unaffected": []
+        },
+        "affected": null,
+        "package": {
+          "name": "ignored-crate",
+          "version": "2.0.0",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "dependencies": []
+        }
+      }
+    ]
   },
   "warnings": {}
 }

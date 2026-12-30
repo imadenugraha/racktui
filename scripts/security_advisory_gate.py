@@ -14,6 +14,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -66,21 +68,63 @@ def advisory_metadata(entry: dict) -> dict:
     return advisory if isinstance(advisory, dict) else {}
 
 
-def normalize_finding(entry: dict, kind: str | None = None) -> dict:
+def normalize_finding(
+    entry: dict,
+    kind: str | None = None,
+    ignore_ids: frozenset[str] = frozenset(),
+) -> dict:
     advisory = advisory_metadata(entry)
     package = entry.get("package") if isinstance(entry.get("package"), dict) else {}
     versions = entry.get("versions") if isinstance(entry.get("versions"), dict) else {}
     patched = versions.get("patched") if isinstance(versions.get("patched"), list) else []
+    finding_id = str(advisory.get("id", "unknown"))
+    ignored = finding_id in ignore_ids and finding_id != "unknown"
     finding = {
-        "id": str(advisory.get("id", "unknown")),
+        "id": finding_id,
         "crate": str(package.get("name") or advisory.get("package") or "unknown"),
         "version": str(package.get("version", "unknown")),
         "patched": [str(item) for item in patched],
         "title": str(advisory.get("title", "")),
+        "ignored": ignored,
     }
+    if ignored:
+        finding["status"] = "ignored"
     if kind is not None:
         finding["kind"] = kind
     return finding
+
+
+def load_ignore_policy(lockfile: Path) -> frozenset[str]:
+    candidates = [
+        lockfile.parent / ".cargo" / "audit.toml",
+        Path.cwd() / ".cargo" / "audit.toml",
+    ]
+    policy_path = next((path for path in candidates if path.is_file()), None)
+    if policy_path is None:
+        return frozenset()
+    try:
+        with open(policy_path, "rb") as handle:
+            policy = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise GateError(f"failed to read advisory policy {policy_path}: {exc}") from exc
+    advisories = policy.get("advisories")
+    if advisories is None:
+        return frozenset()
+    if not isinstance(advisories, dict):
+        raise GateError(
+            f"invalid advisory policy in {policy_path}: [advisories] must be a table"
+        )
+    ignore = advisories.get("ignore", [])
+    if ignore is None:
+        ignore = []
+    if not isinstance(ignore, list) or not all(
+        isinstance(item, str) and item.strip() for item in ignore
+    ):
+        raise GateError(
+            f"invalid advisory policy in {policy_path}: "
+            "[advisories].ignore must be a list of advisory IDs"
+        )
+    return frozenset(item.strip() for item in ignore)
 
 
 def markdown_cell(value: object) -> str:
@@ -200,23 +244,31 @@ def resolve_database_metadata(report: dict, offline_metadata: dict | None) -> di
     }
 
 
+def format_patched(finding: dict) -> str:
+    return ", ".join(finding["patched"]) or "none listed"
+
+
 def render_summary(
     report: dict,
     vulnerabilities: list[dict],
     warnings: list[dict],
-    ignored: list[str],
+    ignored: list[dict],
 ) -> str:
     database = report.get("database") or {}
     lockfile = report.get("lockfile") or {}
     if vulnerabilities:
         result = f"FAIL - {len(vulnerabilities)} vulnerability finding(s)."
-    elif warnings:
-        result = (
-            "PASS - no vulnerability findings "
-            f"({len(warnings)} warning(s) reported)."
-        )
     else:
-        result = "PASS - no vulnerability findings."
+        notes = []
+        if warnings:
+            notes.append(f"{len(warnings)} warning(s) reported")
+        if ignored:
+            notes.append(f"{len(ignored)} ignored advisory(ies)")
+        result = "PASS - no vulnerability findings"
+        if notes:
+            result += f" ({'; '.join(notes)})."
+        else:
+            result += "."
 
     lines = [
         "## RustSec security advisory audit",
@@ -229,7 +281,7 @@ def render_summary(
         f"updated `{database.get('last-updated', 'unknown')}`",
     ]
     if ignored:
-        lines.append(f"- Ignored advisories: {', '.join(f'`{item}`' for item in ignored)}")
+        lines.append(f"- Ignored advisories: {len(ignored)} (reported below)")
     else:
         lines.append("- Ignored advisories: none")
 
@@ -238,10 +290,10 @@ def render_summary(
         lines.append("| Advisory | Crate | Installed | Patched versions |")
         lines.append("| --- | --- | --- | --- |")
         for finding in vulnerabilities:
-            patched = ", ".join(finding["patched"]) or "none listed"
             lines.append(
                 f"| {markdown_cell(finding['id'])} | {markdown_cell(finding['crate'])} | "
-                f"{markdown_cell(finding['version'])} | {markdown_cell(patched)} |"
+                f"{markdown_cell(finding['version'])} | "
+                f"{markdown_cell(format_patched(finding))} |"
             )
     else:
         lines.append("No vulnerabilities found.")
@@ -257,12 +309,32 @@ def render_summary(
             ]
         )
         for warning in warnings:
-            patched = ", ".join(warning["patched"]) or "none listed"
             advisory_id = warning["id"] if warning["id"] != "unknown" else "-"
             lines.append(
                 f"| {markdown_cell(warning['kind'])} | {markdown_cell(advisory_id)} | "
                 f"{markdown_cell(warning['crate'])} | {markdown_cell(warning['version'])} | "
-                f"{markdown_cell(patched)} |"
+                f"{markdown_cell(format_patched(warning))} |"
+            )
+
+    if ignored:
+        lines.extend(
+            [
+                "",
+                "### Ignored advisories",
+                "",
+                "| Advisory | Crate | Installed | Patched versions | Status |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for finding in ignored:
+            status = "ignored"
+            if finding.get("kind"):
+                status = f"ignored ({finding['kind']})"
+            lines.append(
+                f"| {markdown_cell(finding['id'])} | {markdown_cell(finding['crate'])} | "
+                f"{markdown_cell(finding['version'])} | "
+                f"{markdown_cell(format_patched(finding))} | "
+                f"{markdown_cell(status)} |"
             )
 
     return "\n".join(lines)
@@ -351,14 +423,15 @@ def main(argv: list[str]) -> int:
             args, lockfile, f"lockfile not found: {lockfile}"
         )
 
-    offline_metadata = None
-    if args.offline:
-        try:
+    try:
+        ignore_ids = load_ignore_policy(lockfile)
+        offline_metadata = None
+        if args.offline:
             db_path, offline_metadata = prepare_offline_database(args.db)
-        except GateError as exc:
-            return finish_infrastructure_failure(args, lockfile, str(exc))
-    else:
-        db_path = Path(args.db).expanduser().resolve() if args.db else None
+        else:
+            db_path = Path(args.db).expanduser().resolve() if args.db else None
+    except GateError as exc:
+        return finish_infrastructure_failure(args, lockfile, str(exc))
 
     command = ["cargo", "audit", "--json", "--file", str(lockfile)]
     if args.offline:
@@ -367,13 +440,16 @@ def main(argv: list[str]) -> int:
         command.extend(["--db", str(db_path)])
 
     try:
-        process = subprocess.run(
-            command,
-            cwd=str(lockfile.parent),
-            capture_output=True,
-            text=True,
-            errors="replace",
-        )
+        with tempfile.TemporaryDirectory(
+            prefix="racktui-security-audit-"
+        ) as audit_cwd:
+            process = subprocess.run(
+                command,
+                cwd=audit_cwd,
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
     except OSError as exc:
         return finish_infrastructure_failure(
             args, lockfile, f"failed to execute cargo audit: {exc}"
@@ -410,22 +486,19 @@ def main(argv: list[str]) -> int:
     except GateError as exc:
         return finish_infrastructure_failure(args, lockfile, str(exc))
 
-    settings = report.get("settings") if isinstance(report.get("settings"), dict) else {}
-    raw_ignore = settings.get("ignore") if isinstance(settings.get("ignore"), list) else []
-    ignored = [str(item) for item in raw_ignore]
-    ignored_set = set(ignored)
-
-    raw_vulnerabilities = vulnerability_info.get("list") or []
     vulnerabilities = []
-    for entry in raw_vulnerabilities:
+    warnings = []
+    ignored = []
+    for entry in vulnerability_info.get("list") or []:
         if not isinstance(entry, dict):
             continue
-        finding = normalize_finding(entry)
-        if finding["id"] in ignored_set:
-            continue
-        vulnerabilities.append(finding)
+        finding = normalize_finding(entry, ignore_ids=ignore_ids)
+        if finding["ignored"]:
+            ignored.append(finding)
+        else:
+            vulnerabilities.append(finding)
 
-    if process.returncode == 1 and not vulnerabilities:
+    if process.returncode == 1 and not vulnerabilities and not ignored:
         detail = stderr_text or "no vulnerability findings in report"
         return finish_infrastructure_failure(
             args,
@@ -434,7 +507,6 @@ def main(argv: list[str]) -> int:
         )
 
     raw_warnings = report.get("warnings") if isinstance(report.get("warnings"), dict) else {}
-    warnings = []
     for kind in sorted(raw_warnings):
         entries = raw_warnings[kind]
         if not isinstance(entries, list):
@@ -442,10 +514,11 @@ def main(argv: list[str]) -> int:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            finding = normalize_finding(entry, str(kind))
-            if finding["id"] in ignored_set:
-                continue
-            warnings.append(finding)
+            finding = normalize_finding(entry, str(kind), ignore_ids=ignore_ids)
+            if finding["ignored"]:
+                ignored.append(finding)
+            else:
+                warnings.append(finding)
 
     exit_code = EXIT_VULNERABLE if vulnerabilities else EXIT_PASS
     status = "vulnerable" if vulnerabilities else "pass"

@@ -444,20 +444,70 @@ fn warnings_are_reported_without_failing_the_gate() {
 }
 
 #[test]
-fn ignored_advisory_is_reported_as_ignored_and_passes() {
+fn ignored_advisory_is_filtered_by_gate_and_reported_with_details() {
     let dir = TestDir::new("ignored");
-    let run = run_gate(&dir, GateOptions::fixture("ignored.json"));
+    write_ignore_policy(&dir, &["RUSTSEC-2026-0004"]);
+    let run = run_gate(
+        &dir,
+        GateOptions::fixture("ignored.json").with_fake_exit(1),
+    );
 
     assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
     assert!(run.summary().contains("PASS"));
     assert!(run.summary().contains("Ignored advisories"));
-    assert!(run.summary().contains("RUSTSEC-2026-0004"));
+    for expected in [
+        "RUSTSEC-2026-0004",
+        "ignored-crate",
+        "2.0.0",
+        ">= 2.0.1",
+        "ignored",
+    ] {
+        assert!(
+            run.summary().contains(expected),
+            "summary missing {expected}:\n{}",
+            run.summary()
+        );
+    }
+    let out = run.stdout();
+    assert!(!out.contains("::error"), "ignored advisory must not fail: {out}");
+    let log = fs::read_to_string(dir.path().join("cargo.log")).unwrap();
+    assert!(!log.contains("--ignore"));
+    assert!(
+        !log.contains(&format!("cwd={}\n", dir.path().display())),
+        "cargo audit must not run where the repo audit policy can pre-filter:\n{log}"
+    );
 
     let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "pass");
     assert_eq!(report["exit_code"], 0);
-    assert_eq!(report["ignored"], serde_json::json!(["RUSTSEC-2026-0004"]));
     assert_eq!(report["vulnerabilities"].as_array().unwrap().len(), 0);
+    let ignored = report["ignored"].as_array().unwrap();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0]["id"], "RUSTSEC-2026-0004");
+    assert_eq!(ignored[0]["crate"], "ignored-crate");
+    assert_eq!(ignored[0]["version"], "2.0.0");
+    assert_eq!(ignored[0]["patched"], serde_json::json!([">= 2.0.1"]));
+    assert_eq!(ignored[0]["ignored"], true);
+    assert_eq!(ignored[0]["status"], "ignored");
+}
+
+#[test]
+fn invalid_ignore_policy_fails_closed() {
+    let dir = TestDir::new("invalid-policy");
+    let cargo_dir = dir.path().join(".cargo");
+    fs::create_dir_all(&cargo_dir).unwrap();
+    fs::write(cargo_dir.join("audit.toml"), "[advisories\nignore = [\n").unwrap();
+    let run = run_gate(&dir, GateOptions::fixture("clean.json"));
+    assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
+    assert!(run.summary().contains("ERROR"));
+    assert!(
+        run.summary().to_lowercase().contains("policy")
+            || run.summary().to_lowercase().contains("audit.toml"),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(!dir.path().join("cargo.log").exists());
 }
 
 #[test]
