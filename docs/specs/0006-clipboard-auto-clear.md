@@ -96,3 +96,23 @@ Semua copy dari Racktui melewati satu layanan clipboard yang mencoba beberapa ba
 - The 2-minute rule is a product security guarantee, not a configurable setting in this scope; if configurability is wanted later, add an explicit setting spec and test it separately.
 - Clipboard secrets may temporarily live in terminal emulator/system clipboard storage or optional clipboard manager history even after clear; auto-clear only guarantees Racktui empties its own clipboard writes after 120 seconds.
 - The proposed seam is the clipboard service plus injected backend/clock. No other new seam is required; existing Host/Key UI behavior can be checked through the existing app boundary or manual smoke.
+
+## Test Mapping
+
+All tests live in `tests/clipboard_spec.rs` at the `racktui::clipboard` public seam (plus the `App` boundary for Host/Key integration).
+
+- `copy_writes_every_available_backend_and_arms_120s_deadline` — user stories 1–3, 7–10, 13, 32; all usable backends attempted, unavailable skipped, copy arms 120s deadline.
+- `content_stays_until_120s_then_clears_at_exactly_120s` — user stories 4–6, 14, 24, 32; usable at 119s, clears at exactly 120s, idempotent expiry poll.
+- `repeated_copy_updates_backends_clears_stale_ones_and_resets_deadline` — user stories 5, 19, 28; repeated copy resets deadline and clears backends that no longer accept the new value.
+- `fallback_combinations_cover_native_and_osc52` — user stories 7–10, 22, 33; native unavailable/OSC 52 accepted and native accepted/OSC 52 unavailable.
+- `all_backends_failing_returns_error_and_arms_no_deadline` — user stories 11, 12, 21; failure is non-secret and schedules no later clear.
+- `clear_targets_only_backends_that_accepted_and_is_idempotent` — user stories 17, 18; clear only accepted backends, idempotent with no active copy.
+- `both_native_and_osc52_are_cleared_at_deadline` — user stories 18, 24; mixed native + OSC 52 cleared at expiry.
+- `failed_repeated_copy_clears_old_value_and_disarms_deadline` — user stories 12, 19; failed replacement clears old value and cancels timer.
+- `hung_or_failing_backends_time_out_without_blocking_caller_or_arming_deadline`, `hung_backend_does_not_prevent_other_backend_from_accepting_copy` — user stories 22, 23; bounded timeout, late completion self-clears without leaking, remaining backend succeeds.
+- `osc52_writes_valid_base64_escape_and_empty_clear_escape` — user stories 9, 35; `\x1b]52;c;<base64>\x07` write and `\x1b]52;c;\x07` clear format.
+- `system_service_constructs_without_requiring_clipboard_tools` — user stories 34, optional runtime tool detection.
+- `host_and_key_copy_shortcuts_use_clipboard_service_with_non_secret_status` — user stories 1–3, 13, 21, 26, 27; Host/Key copy shortcuts use service and show non-secret status.
+- `app_tick_auto_clears_at_120s_across_module_switch_even_with_auto_lock_disabled` — user stories 14, 24, 25, 28, 36; tick auto-clear persists across module switches independent of auto-lock.
+- `copy_failure_shows_non_secret_error_and_arms_no_deadline` — user stories 11, 12, 21; app status error hides payload and no timer armed.
+- `lock_clears_clipboard_immediately_and_cancels_pending_deadline`, `quit_clears_clipboard_immediately_and_cancels_pending_deadline` — user stories 15–17, 30; immediate clear on lock/quit cancels deadline.

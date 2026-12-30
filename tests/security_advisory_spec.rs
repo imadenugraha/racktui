@@ -128,7 +128,11 @@ fn init_advisory_git_db(dir: &TestDir, name: &str, commit_date: Option<&str>) ->
         "git add failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let output = run_git(&db, &["commit", "-q", "-m", "fixture advisory db"], commit_date);
+    let output = run_git(
+        &db,
+        &["commit", "-q", "-m", "fixture advisory db"],
+        commit_date,
+    );
     assert!(
         output.status.success(),
         "git commit failed: {}",
@@ -447,10 +451,7 @@ fn warnings_are_reported_without_failing_the_gate() {
 fn ignored_advisory_is_filtered_by_gate_and_reported_with_details() {
     let dir = TestDir::new("ignored");
     write_ignore_policy(&dir, &["RUSTSEC-2026-0004"]);
-    let run = run_gate(
-        &dir,
-        GateOptions::fixture("ignored.json").with_fake_exit(1),
-    );
+    let run = run_gate(&dir, GateOptions::fixture("ignored.json").with_fake_exit(1));
 
     assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
     assert!(run.summary().contains("PASS"));
@@ -469,7 +470,10 @@ fn ignored_advisory_is_filtered_by_gate_and_reported_with_details() {
         );
     }
     let out = run.stdout();
-    assert!(!out.contains("::error"), "ignored advisory must not fail: {out}");
+    assert!(
+        !out.contains("::error"),
+        "ignored advisory must not fail: {out}"
+    );
     let log = fs::read_to_string(dir.path().join("cargo.log")).unwrap();
     assert!(!log.contains("--ignore"));
     assert!(
@@ -506,7 +510,11 @@ fn invalid_ignore_policy_fails_closed() {
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(!dir.path().join("cargo.log").exists());
 }
 
@@ -515,12 +523,10 @@ fn infrastructure_failures_fail_closed_with_distinct_exit_code() {
     let dir = TestDir::new("infra-db");
     let run = run_gate(
         &dir,
-        GateOptions::default()
-            .with_fake_exit(1)
-            .with_env(
-                "FAKE_CARGO_STDERR",
-                "error: couldn't fetch advisory database: network unreachable",
-            ),
+        GateOptions::default().with_fake_exit(1).with_env(
+            "FAKE_CARGO_STDERR",
+            "error: couldn't fetch advisory database: network unreachable",
+        ),
     );
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
     assert!(run.summary().contains("ERROR"));
@@ -544,14 +550,13 @@ fn infrastructure_failures_fail_closed_with_distinct_exit_code() {
     fs::write(&corrupt, "{ not valid json").unwrap();
     let run = run_gate(
         &dir,
-        GateOptions::default().with_env(
-            "FAKE_CARGO_STDOUT",
-            corrupt.to_str().unwrap().to_string(),
-        ),
+        GateOptions::default().with_env("FAKE_CARGO_STDOUT", corrupt.to_str().unwrap().to_string()),
     );
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
     assert!(run.summary().contains("ERROR"));
-    let report = run.report().expect("JSON report artifact on corrupt output");
+    let report = run
+        .report()
+        .expect("JSON report artifact on corrupt output");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
 
@@ -618,13 +623,15 @@ fn offline_mode_rejects_empty_and_unversioned_databases() {
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
     assert!(run.summary().contains("ERROR"));
     assert!(
-        run.summary()
-            .to_lowercase()
-            .contains("advisory database"),
+        run.summary().to_lowercase().contains("advisory database"),
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(!dir.path().join("cargo.log").exists());
 
     let dir = TestDir::new("offline-unversioned-db");
@@ -639,13 +646,15 @@ fn offline_mode_rejects_empty_and_unversioned_databases() {
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
     assert!(run.summary().contains("ERROR"));
     assert!(
-        run.summary()
-            .to_lowercase()
-            .contains("metadata"),
+        run.summary().to_lowercase().contains("metadata"),
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(!dir.path().join("cargo.log").exists());
 
     let dir = TestDir::new("offline-uncommitted-db");
@@ -653,12 +662,15 @@ fn offline_mode_rejects_empty_and_unversioned_databases() {
     let uncommitted_arg = uncommitted.to_str().unwrap().to_string();
     let run = run_gate(
         &dir,
-        GateOptions::fixture("clean.json")
-            .with_args(["--offline", "--db", &uncommitted_arg]),
+        GateOptions::fixture("clean.json").with_args(["--offline", "--db", &uncommitted_arg]),
     );
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
     assert!(run.summary().contains("ERROR"));
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(!dir.path().join("cargo.log").exists());
 }
 
@@ -678,7 +690,11 @@ fn offline_mode_rejects_stale_database_snapshot() {
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(!dir.path().join("cargo.log").exists());
 }
 
@@ -703,7 +719,11 @@ fn offline_mode_rejects_empty_advisory_database_count() {
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
@@ -728,9 +748,21 @@ fn offline_mode_records_git_database_metadata_when_tool_report_omits_it() {
     );
     assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr());
     assert!(run.summary().contains("PASS"));
-    assert!(run.summary().contains(&commit), "summary:\n{}", run.summary());
-    assert!(run.summary().contains(&updated), "summary:\n{}", run.summary());
-    assert!(run.summary().contains("1712"), "summary:\n{}", run.summary());
+    assert!(
+        run.summary().contains(&commit),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(
+        run.summary().contains(&updated),
+        "summary:\n{}",
+        run.summary()
+    );
+    assert!(
+        run.summary().contains("1712"),
+        "summary:\n{}",
+        run.summary()
+    );
     let out = run.stdout();
     assert!(out.contains(&commit), "stdout:\n{out}");
     assert!(out.contains("1712"), "stdout:\n{out}");
@@ -756,7 +788,11 @@ fn online_mode_rejects_missing_database_commit_and_empty_advisories() {
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     let report = run.report().expect("JSON report artifact");
     assert_eq!(report["status"], "infrastructure_error");
     assert_eq!(report["exit_code"], 2);
@@ -773,7 +809,11 @@ fn online_mode_rejects_missing_database_commit_and_empty_advisories() {
         "summary:\n{}",
         run.summary()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
 }
 
 #[test]
@@ -797,7 +837,11 @@ fn output_write_failures_fail_closed_without_traceback() {
         "stderr should report the summary write failure once:\n{}",
         run.stderr()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(run.stdout().contains("ERROR"));
     let report = run
         .report()
@@ -831,8 +875,16 @@ fn output_write_failures_fail_closed_without_traceback() {
         "stderr should report the report write failure once:\n{}",
         run.stderr()
     );
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
-    assert!(run.summary().contains("ERROR"), "summary:\n{}", run.summary());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
+    assert!(
+        run.summary().contains("ERROR"),
+        "summary:\n{}",
+        run.summary()
+    );
     assert!(run.stdout().contains("ERROR"));
 
     let dir = TestDir::new("output-directory-path");
@@ -843,7 +895,11 @@ fn output_write_failures_fail_closed_without_traceback() {
         GateOptions::fixture("clean.json").with_summary_path(&blocking_path),
     );
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(run.stdout().contains("ERROR"));
 
     let dir = TestDir::new("output-infra-fail");
@@ -861,7 +917,11 @@ fn output_write_failures_fail_closed_without_traceback() {
             .with_report_path(&bad_report),
     );
     assert_eq!(run.exit_code(), 2, "stderr: {}", run.stderr());
-    assert!(!run.stderr().contains("Traceback"), "stderr:\n{}", run.stderr());
+    assert!(
+        !run.stderr().contains("Traceback"),
+        "stderr:\n{}",
+        run.stderr()
+    );
     assert!(run.stderr().contains("write"), "stderr:\n{}", run.stderr());
     assert!(run.stdout().contains("ERROR"));
     assert!(run.stdout().contains("advisory database"));
@@ -898,11 +958,7 @@ fn spec_requirements_are_mapped_to_tests_and_process_seam_is_documented() {
                     .unwrap_or(false)
             })
             .unwrap_or_else(|| panic!("missing Test Mapping entry for {id}"));
-        let test_names: Vec<&str> = mapping_line
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .collect();
+        let test_names: Vec<&str> = mapping_line.split('`').skip(1).step_by(2).collect();
         assert!(!test_names.is_empty(), "no tests mapped for {id}");
         for test_name in test_names {
             assert!(

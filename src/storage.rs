@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
-use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
@@ -153,38 +152,5 @@ pub fn disable_core_dumps() {
     // SAFETY: valid pointer to a rlimit struct.
     unsafe {
         libc::setrlimit(libc::RLIMIT_CORE, &lim);
-    }
-}
-
-pub fn copy_to_clipboard(text: &str) {
-    // OSC 52 works in most modern terminals without extra tools.
-    print!("\x1b]52;c;{}\x07", B64.encode(text.as_bytes()));
-    let _ = std::io::stdout().flush();
-}
-
-pub fn clear_clipboard() {
-    print!("\x1b]52;c;\x07");
-    let _ = std::io::stdout().flush();
-    // Best-effort native clipboard clear; errors ignored.
-    if let Ok(mut child) = std::process::Command::new("wl-copy")
-        .arg("--clear")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
-    if let Ok(mut child) = std::process::Command::new("xclip")
-        .args(["-selection", "clipboard", "-i"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
     }
 }

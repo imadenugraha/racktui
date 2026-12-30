@@ -11,7 +11,7 @@ Server management TUI dalam satu terminal: simpan akses server di **Vault** tere
 - **File Transfer** SFTP dengan pane lokal dan remote.
 - Terminal SSH multi-tab di dalam TUI dengan prefix `Ctrl+B`.
 - **Export**/**Import** Vault terenkripsi dengan passphrase terpisah.
-- Auto-lock, single-instance lock, atomic write mode `0600`, dan pembersihan clipboard saat lock/keluar (best-effort).
+- Auto-lock, single-instance lock, atomic write mode `0600`, dan pembersihan clipboard otomatis 2 menit setelah copy terakhir serta segera saat lock/keluar.
 
 ## Prasyarat
 
@@ -136,7 +136,7 @@ make fmt-check
 make clippy
 ```
 
-Test integrasi ada di `tests/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`).
+Test integrasi ada di `tests/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`, `clipboard`).
 
 Dokumentasi proyek:
 
@@ -149,7 +149,7 @@ Dokumentasi proyek:
 - Master Password tidak disimpan dan tidak dapat dipulihkan; Backup Code adalah satu-satunya jalur pemulihan.
 - Vault ditulis atomik dengan permission `0600`; core dump dinonaktifkan.
 - Saat Vault terkunci, semua sesi, tunnel, dan transfer diputus.
-- Copy ke clipboard memakai OSC 52; pembersihan clipboard native memakai `xclip`/`wl-copy` bila tersedia (best-effort).
+- Copy ke clipboard mencoba semua backend yang tersedia: Wayland (`wl-copy`), X11 (`xclip`/`xsel`), dan fallback OSC 52. Clipboard dibersihkan otomatis 2 menit setelah copy terakhir, atau segera saat Vault lock/aplikasi keluar. Timer berjalan selama aplikasi terbuka dan pembersihan menimpa isi clipboard aktif (trade-off yang disengaja).
 - File Export tidak membawa Backup Code dan dienkripsi dengan passphrase terpisah.
 
 ## Lisensi

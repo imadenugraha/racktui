@@ -15,6 +15,7 @@ use russh::keys::{Algorithm, PrivateKey};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
+use crate::clipboard::ClipboardService;
 use crate::crypto::{Envelope, MIN_PASSWORD_LEN, VaultKey, create_export, create_vault};
 use crate::domain::{parse_port, parse_tags, trust_known_host, validate_tunnel};
 use crate::forms::*;
@@ -415,10 +416,20 @@ pub struct App {
     pub mode: Mode,
     pub should_quit: bool,
     pub click_zones: Vec<(Rect, ClickAction)>,
+    clipboard: ClipboardService,
 }
 
 impl App {
     pub fn new(paths: Paths, config: Config, tx: EventTx) -> Self {
+        Self::with_clipboard(paths, config, tx, ClipboardService::system())
+    }
+
+    pub fn with_clipboard(
+        paths: Paths,
+        config: Config,
+        tx: EventTx,
+        clipboard: ClipboardService,
+    ) -> Self {
         let has_vault = paths.vault().exists();
         let mode = if has_vault {
             Mode::Lock(LockUi::Password {
@@ -438,6 +449,7 @@ impl App {
             mode,
             should_quit: false,
             click_zones: Vec::new(),
+            clipboard,
         }
     }
 
@@ -470,11 +482,18 @@ impl App {
         self.mode = Mode::Main(main);
     }
 
+    pub fn shutdown(&mut self) {
+        if let Mode::Main(main) = &mut self.mode {
+            main.close_all_network();
+        }
+        self.clipboard.clear();
+    }
+
     fn lock(&mut self) {
         if let Mode::Main(main) = &mut self.mode {
             main.close_all_network();
         }
-        storage::clear_clipboard();
+        self.clipboard.clear();
         let lock = match self.load_envelope() {
             Ok(_) => LockUi::Password {
                 kb: KbState::default(),
@@ -829,10 +848,12 @@ impl App {
                 if main.terminal_focus {
                     // goes to remote below
                 } else {
+                    self.clipboard.clear();
                     self.should_quit = true;
                     return;
                 }
             } else {
+                self.clipboard.clear();
                 self.should_quit = true;
                 return;
             }
@@ -1003,6 +1024,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => {
+                self.clipboard.clear();
                 self.should_quit = true;
                 return;
             }
@@ -1480,7 +1502,10 @@ impl App {
                     error: None,
                 });
             }
-            ClickAction::LockQuit => self.should_quit = true,
+            ClickAction::LockQuit => {
+                self.clipboard.clear();
+                self.should_quit = true;
+            }
             ClickAction::LockCancel => {
                 let has_vault = self.paths.vault().exists();
                 self.mode = Mode::Lock(if has_vault {
@@ -1530,7 +1555,10 @@ impl App {
                 self.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
             }
             UiCommand::Lock => self.lock(),
-            UiCommand::Quit => self.should_quit = true,
+            UiCommand::Quit => {
+                self.clipboard.clear();
+                self.should_quit = true;
+            }
             UiCommand::Help => {
                 if let Mode::Main(main) = &mut self.mode {
                     main.overlay = Overlay::Help;
@@ -2038,8 +2066,12 @@ impl App {
             KeyCode::Char('y') => {
                 if let Some(host) = main.selected_host().cloned() {
                     if let Some(pw) = host.password.filter(|p| !p.is_empty()) {
-                        storage::copy_to_clipboard(&pw);
-                        main.set_status("password copied to clipboard (cleared on lock)");
+                        match self.clipboard.copy(&pw) {
+                            Ok(()) => main.set_status(
+                                "Host password copied to clipboard; clears in 2 minutes",
+                            ),
+                            Err(e) => main.set_error(e.to_string()),
+                        }
                     } else {
                         main.set_error("host has no stored password");
                     }
@@ -2184,16 +2216,22 @@ impl App {
             }
             KeyCode::Char('c') => {
                 if let Some(k) = main.selected_key().cloned() {
-                    storage::copy_to_clipboard(&k.public_key);
-                    main.set_status("public key copied to clipboard");
+                    match self.clipboard.copy(&k.public_key) {
+                        Ok(()) => main
+                            .set_status("Key public key copied to clipboard; clears in 2 minutes"),
+                        Err(e) => main.set_error(e.to_string()),
+                    }
                 } else {
                     main.set_error("no key selected");
                 }
             }
             KeyCode::Char('y') => {
                 if let Some(k) = main.selected_key().cloned() {
-                    storage::copy_to_clipboard(&k.private_key);
-                    main.set_status("private key copied to clipboard (cleared on lock)");
+                    match self.clipboard.copy(&k.private_key) {
+                        Ok(()) => main
+                            .set_status("Key private key copied to clipboard; clears in 2 minutes"),
+                        Err(e) => main.set_error(e.to_string()),
+                    }
                 } else {
                     main.set_error("no key selected");
                 }
@@ -3511,6 +3549,11 @@ impl App {
     }
 
     pub fn on_tick(&mut self) {
+        if self.clipboard.poll_expiry()
+            && let Mode::Main(main) = &mut self.mode
+        {
+            main.set_status("clipboard cleared");
+        }
         if let Mode::Main(main) = &mut self.mode {
             if matches!(main.overlay, Overlay::None) && !main.pending_prompts.is_empty() {
                 if let Some(next) = main.pending_prompts.pop_front() {

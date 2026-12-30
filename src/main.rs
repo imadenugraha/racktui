@@ -141,10 +141,7 @@ async fn main() -> Result<()> {
     let mut app = App::new(paths, config.clone(), app_tx);
     let mut terminal = init_terminal(config.mouse)?;
     let result = event_loop(&mut app, &mut terminal, input_rx, app_rx).await;
-    if let racktui::app::Mode::Main(main) = &mut app.mode {
-        main.close_all_network();
-    }
-    storage::clear_clipboard();
+    app.shutdown();
     restore_terminal(config.mouse);
     result
 }
