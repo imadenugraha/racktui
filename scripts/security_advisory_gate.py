@@ -24,6 +24,10 @@ EXIT_PASS = 0
 EXIT_VULNERABLE = 1
 EXIT_INFRASTRUCTURE = 2
 MAX_ADVISORY_DB_AGE_DAYS = 7
+SCHEMA_VERSION = 1
+SUMMARY_TITLE = "## RustSec security advisory audit"
+UNKNOWN = "unknown"
+NONE_PATCHED = "none listed"
 
 
 class GateError(Exception):
@@ -77,12 +81,12 @@ def normalize_finding(
     package = entry.get("package") if isinstance(entry.get("package"), dict) else {}
     versions = entry.get("versions") if isinstance(entry.get("versions"), dict) else {}
     patched = versions.get("patched") if isinstance(versions.get("patched"), list) else []
-    finding_id = str(advisory.get("id", "unknown"))
-    ignored = finding_id in ignore_ids and finding_id != "unknown"
+    finding_id = str(advisory.get("id", UNKNOWN))
+    ignored = finding_id in ignore_ids and finding_id != UNKNOWN
     finding = {
         "id": finding_id,
-        "crate": str(package.get("name") or advisory.get("package") or "unknown"),
-        "version": str(package.get("version", "unknown")),
+        "crate": str(package.get("name") or advisory.get("package") or UNKNOWN),
+        "version": str(package.get("version", UNKNOWN)),
         "patched": [str(item) for item in patched],
         "title": str(advisory.get("title", "")),
         "ignored": ignored,
@@ -92,6 +96,38 @@ def normalize_finding(
     if kind is not None:
         finding["kind"] = kind
     return finding
+
+
+def collect_findings(
+    report: dict, ignore_ids: frozenset[str]
+) -> tuple[list[dict], list[dict], list[dict]]:
+    vulnerabilities: list[dict] = []
+    warnings: list[dict] = []
+    ignored: list[dict] = []
+
+    def classify(entry: object, kind: str | None = None) -> None:
+        if not isinstance(entry, dict):
+            return
+        finding = normalize_finding(entry, kind, ignore_ids)
+        if finding["ignored"]:
+            ignored.append(finding)
+        elif kind is None:
+            vulnerabilities.append(finding)
+        else:
+            warnings.append(finding)
+
+    for entry in report["vulnerabilities"]["list"]:
+        classify(entry)
+    raw_warnings = report.get("warnings")
+    if not isinstance(raw_warnings, dict):
+        raw_warnings = {}
+    for kind in sorted(raw_warnings):
+        entries = raw_warnings[kind]
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            classify(entry, str(kind))
+    return vulnerabilities, warnings, ignored
 
 
 def load_ignore_policy(lockfile: Path) -> frozenset[str]:
@@ -245,17 +281,16 @@ def resolve_database_metadata(report: dict, offline_metadata: dict | None) -> di
 
 
 def format_patched(finding: dict) -> str:
-    return ", ".join(finding["patched"]) or "none listed"
+    return ", ".join(finding["patched"]) or NONE_PATCHED
 
 
 def render_summary(
-    report: dict,
+    database: dict,
+    lockfile: dict,
     vulnerabilities: list[dict],
     warnings: list[dict],
     ignored: list[dict],
 ) -> str:
-    database = report.get("database") or {}
-    lockfile = report.get("lockfile") or {}
     if vulnerabilities:
         result = f"FAIL - {len(vulnerabilities)} vulnerability finding(s)."
     else:
@@ -271,14 +306,14 @@ def render_summary(
             result += "."
 
     lines = [
-        "## RustSec security advisory audit",
+        SUMMARY_TITLE,
         "",
         f"**Result:** {result}",
         "",
-        f"- Lockfile dependencies: {lockfile.get('dependency-count', 'unknown')}",
-        f"- Advisory database: {database.get('advisory-count', 'unknown')} advisories, "
-        f"commit `{database.get('last-commit', 'unknown')}`, "
-        f"updated `{database.get('last-updated', 'unknown')}`",
+        f"- Lockfile dependencies: {lockfile.get('dependency-count', UNKNOWN)}",
+        f"- Advisory database: {database.get('advisory-count', UNKNOWN)} advisories, "
+        f"commit `{database.get('last-commit', UNKNOWN)}`, "
+        f"updated `{database.get('last-updated', UNKNOWN)}`",
     ]
     if ignored:
         lines.append(f"- Ignored advisories: {len(ignored)} (reported below)")
@@ -309,7 +344,7 @@ def render_summary(
             ]
         )
         for warning in warnings:
-            advisory_id = warning["id"] if warning["id"] != "unknown" else "-"
+            advisory_id = warning["id"] if warning["id"] != UNKNOWN else "-"
             lines.append(
                 f"| {markdown_cell(warning['kind'])} | {markdown_cell(advisory_id)} | "
                 f"{markdown_cell(warning['crate'])} | {markdown_cell(warning['version'])} | "
@@ -343,7 +378,7 @@ def render_summary(
 def render_error_summary(error: str, lockfile: Path) -> str:
     return "\n".join(
         [
-            "## RustSec security advisory audit",
+            SUMMARY_TITLE,
             "",
             "**Result:** ERROR - advisory audit could not complete "
             "(infrastructure/tool/database failure).",
@@ -362,19 +397,17 @@ def emit_annotations(vulnerabilities: list[dict], warnings: list[dict]) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     for finding in vulnerabilities:
-        patched = ", ".join(finding["patched"]) or "none listed"
         print(
             "::error title=RustSec vulnerability "
             f"{finding['id']}::{finding['crate']} {finding['version']} installed; "
-            f"patched: {patched}"
+            f"patched: {format_patched(finding)}"
         )
     for warning in warnings:
-        patched = ", ".join(warning["patched"]) or "none listed"
-        advisory_id = warning["id"] if warning["id"] != "unknown" else warning["kind"]
+        advisory_id = warning["id"] if warning["id"] != UNKNOWN else warning["kind"]
         print(
             f"::warning title=RustSec warning {advisory_id}::"
             f"{warning['crate']} {warning['version']} ({warning['kind']}); "
-            f"patched: {patched}"
+            f"patched: {format_patched(warning)}"
         )
 
 
@@ -387,23 +420,42 @@ def emit_error_annotation(message: str) -> None:
     )
 
 
+def build_report(
+    *,
+    status: str,
+    exit_code: int,
+    vulnerabilities: list[dict] | None = None,
+    warnings: list[dict] | None = None,
+    ignored: list[dict] | None = None,
+    database: dict | None = None,
+    lockfile: dict | None = None,
+    tool_report: dict | None = None,
+    error: str | None = None,
+) -> dict:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "status": status,
+        "exit_code": exit_code,
+        "vulnerabilities": vulnerabilities or [],
+        "warnings": warnings or [],
+        "ignored": ignored or [],
+        "database": database,
+        "lockfile": lockfile,
+        "tool_report": tool_report,
+        "error": error,
+    }
+
+
 def finish_infrastructure_failure(args: argparse.Namespace, lockfile: Path, message: str) -> int:
     message = single_line(message)
     summary = render_error_summary(message, lockfile)
     report_error = write_report(
         args.report,
-        {
-            "schema_version": 1,
-            "status": "infrastructure_error",
-            "exit_code": EXIT_INFRASTRUCTURE,
-            "vulnerabilities": [],
-            "warnings": [],
-            "ignored": [],
-            "database": None,
-            "lockfile": None,
-            "tool_report": None,
-            "error": message,
-        },
+        build_report(
+            status="infrastructure_error",
+            exit_code=EXIT_INFRASTRUCTURE,
+            error=message,
+        ),
     )
     summary_error = write_summary(args.summary, summary)
     emit_error_annotation(message)
@@ -486,19 +538,10 @@ def main(argv: list[str]) -> int:
     except GateError as exc:
         return finish_infrastructure_failure(args, lockfile, str(exc))
 
-    vulnerabilities = []
-    warnings = []
-    ignored = []
-    for entry in vulnerability_info.get("list") or []:
-        if not isinstance(entry, dict):
-            continue
-        finding = normalize_finding(entry, ignore_ids=ignore_ids)
-        if finding["ignored"]:
-            ignored.append(finding)
-        else:
-            vulnerabilities.append(finding)
-
-    if process.returncode == 1 and not vulnerabilities and not ignored:
+    vulnerability_entries = vulnerability_info.get("list") or []
+    if process.returncode == 1 and not any(
+        isinstance(entry, dict) for entry in vulnerability_entries
+    ):
         detail = stderr_text or "no vulnerability findings in report"
         return finish_infrastructure_failure(
             args,
@@ -506,39 +549,28 @@ def main(argv: list[str]) -> int:
             f"cargo audit exited with status 1 without vulnerability findings: {detail}",
         )
 
-    raw_warnings = report.get("warnings") if isinstance(report.get("warnings"), dict) else {}
-    for kind in sorted(raw_warnings):
-        entries = raw_warnings[kind]
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            finding = normalize_finding(entry, str(kind), ignore_ids=ignore_ids)
-            if finding["ignored"]:
-                ignored.append(finding)
-            else:
-                warnings.append(finding)
-
+    vulnerabilities, warnings, ignored = collect_findings(report, ignore_ids)
     exit_code = EXIT_VULNERABLE if vulnerabilities else EXIT_PASS
     status = "vulnerable" if vulnerabilities else "pass"
-    summary_report = dict(report)
-    summary_report["database"] = database
-    summary = render_summary(summary_report, vulnerabilities, warnings, ignored)
+    summary = render_summary(
+        database,
+        report.get("lockfile") if isinstance(report.get("lockfile"), dict) else {},
+        vulnerabilities,
+        warnings,
+        ignored,
+    )
     report_error = write_report(
         args.report,
-        {
-            "schema_version": 1,
-            "status": status,
-            "exit_code": exit_code,
-            "vulnerabilities": vulnerabilities,
-            "warnings": warnings,
-            "ignored": ignored,
-            "database": database,
-            "lockfile": report.get("lockfile"),
-            "tool_report": report,
-            "error": None,
-        },
+        build_report(
+            status=status,
+            exit_code=exit_code,
+            vulnerabilities=vulnerabilities,
+            warnings=warnings,
+            ignored=ignored,
+            database=database,
+            lockfile=report.get("lockfile"),
+            tool_report=report,
+        ),
     )
     summary_error = None
     if report_error is None:
