@@ -2,7 +2,9 @@
 #
 # Ignored advisories are allowed ONLY through this committed RustSec config.
 # Every entry requires a rationale in review (owner, why risk is accepted, expiry);
-# never pass ad-hoc --ignore flags in CI. Ignored IDs stay visible in the summary.
+# never pass ad-hoc --ignore flags in CI. The gate reads this policy itself and
+# still reports ignored findings with ID, crate, version, patched versions, and
+# ignored status in the summary and report; they are never silently hidden.
 
 [advisories]
 ignore = []

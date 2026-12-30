@@ -877,13 +877,19 @@ fn workflow_and_policy_enforce_security_hardening_contract() {
         "timeout-minutes:",
         "cron:",
         "persist-credentials: false",
-        "cargo install cargo-audit --version 0.23.0 --locked",
-        "cargo metadata --locked",
+        "needs: workflow-lint",
+        "cargo metadata --locked --format-version 1",
+        "uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd",
+        "# v2.91.13",
+        "tool: cargo-audit@0.23.0",
+        "git clone --depth 1 https://github.com/rustsec/advisory-db.git \"$RUNNER_TEMP/rustsec-advisory-db\"",
         "scripts/security_advisory_gate.py",
         "--lockfile Cargo.lock",
+        "--offline",
         "--db \"$RUNNER_TEMP/rustsec-advisory-db\"",
         "--summary \"$GITHUB_STEP_SUMMARY\"",
         "--report security-advisory-report.json",
+        "cargo test --locked --test security_advisory_spec workflow_and_policy_enforce_security_hardening_contract -- --exact",
         "if: always()",
         "retention-days:",
         "actionlint",
@@ -899,6 +905,9 @@ fn workflow_and_policy_enforce_security_hardening_contract() {
     assert!(!workflow.contains(": write"));
     assert!(!workflow.contains("actions/cache"));
     assert!(!workflow.contains("--no-fetch"));
+    assert!(!workflow.contains("--no-deps"));
+    assert!(!workflow.contains("cargo install"));
+    assert!(!workflow.contains("--ignore"));
 
     let mut uses_refs = Vec::new();
     for line in workflow.lines() {
@@ -911,7 +920,7 @@ fn workflow_and_policy_enforce_security_hardening_contract() {
             uses_refs.push(reference.to_string());
         }
     }
-    assert!(uses_refs.len() >= 2, "expected pinned action references");
+    assert!(uses_refs.len() >= 3, "expected pinned action references");
     for reference in uses_refs {
         let (_, pin) = reference
             .split_once('@')
@@ -932,5 +941,8 @@ fn workflow_and_policy_enforce_security_hardening_contract() {
     assert!(docs.contains("python3 scripts/security_advisory_gate.py"));
     assert!(docs.contains("--offline --db"));
     assert!(docs.contains("0.23.0"));
+    assert!(docs.contains("taiki-e/install-action"));
+    assert!(docs.contains("7 days"));
     assert!(docs.to_lowercase().contains("exit code"));
+    assert!(docs.to_lowercase().contains("ignored"));
 }
