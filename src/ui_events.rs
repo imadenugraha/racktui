@@ -26,6 +26,7 @@ pub enum AppEvent {
         port: u16,
         key_type: String,
         fingerprint: String,
+        trusted_fingerprint: Option<String>,
         mismatch: bool,
         reply: oneshot::Sender<bool>,
     },
@@ -50,29 +51,35 @@ pub enum AppEvent {
         message: String,
     },
     SftpConnected {
+        session_id: u64,
         host_id: String,
         result: Result<Arc<Handle<SshHandler>>, String>,
     },
     SftpListed {
+        session_id: u64,
         path: String,
         entries: Option<Vec<FileEntry>>,
         error: Option<String>,
     },
     SftpOpDone {
+        session_id: u64,
         ok: bool,
         message: String,
     },
     UploadCheck {
+        session_id: u64,
         local_path: String,
         remote_path: String,
         exists: bool,
         error: Option<String>,
     },
     TransferProgress {
+        session_id: u64,
         bytes: u64,
         total: u64,
     },
     TransferDone {
+        session_id: u64,
         ok: bool,
         message: String,
     },

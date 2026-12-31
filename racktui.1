@@ -35,7 +35,7 @@ output and exit 0.
 Paths follow the XDG base directory specification.
 .TP
 .I ~/.config/racktui/config.toml
-Application configuration (auto_lock_secs, mouse, theme).
+Application configuration (auto_lock_secs, mouse, theme; theme is github-dark or github-white).
 .TP
 .I ~/.local/share/racktui/vault
 Encrypted Vault containing Hosts, Keys, Tunnels, and Known Hosts.
@@ -73,7 +73,11 @@ Press
 inside the application for the full shortcut list.
 .PP
 Global: 1\-4 switch modules, Ctrl+L lock, p change Master Password,
-Ctrl+E Export, ? help, q quit.
+Ctrl+E Export, ? help, q quit. Master Password fields accept typing,
+Ctrl+V/Paste from the clipboard, and Generate for a strong 20-character
+password (with Copy) on new-password screens; Change Password overlay buttons
+show the same shortcuts: Paste [Ctrl+V], Generate [Ctrl+G], Copy [Ctrl+Y],
+Enter continue, Esc cancel.
 .br
 Hosts: Enter connect, s SFTP, n new, e edit, d delete, f Folder, /
 filter, r reveal/rename, y copy password.
@@ -84,9 +88,13 @@ d delete.
 Tunnels: Enter/Space start/stop, n new, e edit, d delete.
 .br
 Transfer: Tab pane, Enter open/transfer, u upload, d download, m mkdir,
-r rename, x delete, c connect, Esc cancel.
+r rename, x delete, c connect, Ctrl+D disconnect SFTP, Esc cancel.
 .br
-Terminal: Ctrl+B n/p or 1\-9 switch tabs, Ctrl+B u return to UI,
-Ctrl+B q close tab, Ctrl+B l lock.
+Terminal: Ctrl+B n/p or 1\-9 switch tabs, Ctrl+B u or click the UI tab
+in the top bar return to UI, Ctrl+B q close tab, Ctrl+B l lock. A closed
+session keeps the terminal tab focused and shows a closed-session banner.
+Backup Codes are shown in a centered card; usage: Up/Down select, c copy
+selected code, a copy all codes, Enter continue. Copied codes clear from the
+clipboard after 2 minutes.
 .SH SEE ALSO
 Project README and documentation in the source repository.

@@ -1,52 +1,33 @@
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KbKey {
-    Char(char),
-    Shift,
-    Backspace,
-    Space,
-    Enter,
-}
-
 #[derive(Debug, Clone, Default)]
-pub struct KbState {
-    pub input: String,
-    pub shift: bool,
+pub struct SecretInput {
+    pub text: String,
+    pub generated: bool,
 }
 
-impl KbState {
-    pub fn apply(&mut self, key: &KbKey) {
-        match key {
-            KbKey::Char(c) => self.input.push(*c),
-            KbKey::Shift => self.shift = !self.shift,
-            KbKey::Backspace => {
-                self.input.pop();
-            }
-            KbKey::Space => self.input.push(' '),
-            KbKey::Enter => {}
+impl SecretInput {
+    pub fn generated(password: String) -> Self {
+        Self {
+            text: password,
+            generated: true,
         }
     }
-}
 
-/// Rows of character keys for the mouse-only on-screen keyboard.
-pub fn keyboard_rows(shift: bool) -> Vec<Vec<KbKey>> {
-    let base_rows: [&str; 4] = [
-        "1234567890-=[]\\|`~",
-        "qwertyuiop{}",
-        "asdfghjkl;:'\"",
-        "zxcvbnm,./<>?",
-    ];
-    let shift_rows: [&str; 4] = [
-        "1234567890!@#$%^&*()_+",
-        "QWERTYUIOP{}",
-        "ASDFGHJKL;:'\"",
-        "ZXCVBNM,./<>?",
-    ];
-    let rows = if shift { &shift_rows } else { &base_rows };
-    rows.iter()
-        .map(|r| r.chars().map(KbKey::Char).collect())
-        .collect()
+    pub fn push_char(&mut self, c: char) {
+        self.text.push(c);
+        self.generated = false;
+    }
+
+    pub fn backspace(&mut self) {
+        self.text.pop();
+        self.generated = false;
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.generated = false;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +229,7 @@ pub enum UiCommand {
     TunnelEdit,
     TunnelDelete,
     TransferConnect,
+    TransferDisconnect,
     TransferUpload,
     TransferDownload,
     TransferMkdir,
@@ -265,15 +247,23 @@ pub enum UiCommand {
 #[derive(Debug, Clone)]
 pub enum ClickAction {
     Cmd(UiCommand),
-    Kb(KbKey),
+    UiTab,
+    CodesSelect(usize),
+    CodesCopySelected,
+    CodesCopyAll,
+    SecretGenerate,
+    SecretPaste,
+    SecretCopy,
     LockBackup,
     LockImport,
+    LockReplaceConfirm,
     LockQuit,
     LockCancel,
     ConfirmYes,
     ConfirmNo,
     ModalCancel,
     FormField(usize),
+    FormPaste,
     FormSubmit,
     FormCancel,
     Sidebar(usize),

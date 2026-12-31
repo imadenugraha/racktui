@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
@@ -13,7 +13,16 @@ const PROCESS_TIMEOUT: Duration = Duration::from_millis(400);
 
 pub trait ClipboardBackend: Send + Sync {
     fn is_available(&self) -> bool;
+    fn can_write(&self) -> bool {
+        self.is_available()
+    }
+    fn can_read(&self) -> bool {
+        self.is_available()
+    }
     fn write(&self, text: &str) -> Result<(), String>;
+    fn read(&self) -> Result<String, String> {
+        Err("clipboard read unsupported".into())
+    }
     fn clear(&self) -> Result<(), String>;
 }
 
@@ -53,11 +62,20 @@ fn env_nonempty(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn run_command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<(), String> {
+fn run_bounded_process(
+    program: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    capture_stdout: bool,
+) -> Result<Vec<u8>, String> {
     let mut command = Command::new(program);
     command
         .args(args)
-        .stdout(Stdio::null())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -76,12 +94,35 @@ fn run_command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<(),
             }
         });
     }
+    let output_rx = if capture_stdout {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("{program} stdout unavailable"))?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        });
+        Some(rx)
+    } else {
+        None
+    };
     let deadline = Instant::now() + PROCESS_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                let buf = match output_rx {
+                    Some(rx) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        rx.recv_timeout(remaining)
+                            .map_err(|_| format!("{program} output timed out"))?
+                    }
+                    None => Vec::new(),
+                };
                 if status.success() {
-                    return Ok(());
+                    return Ok(buf);
                 }
                 return Err(format!("{program} failed"));
             }
@@ -102,6 +143,42 @@ fn run_command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<(),
     }
 }
 
+fn run_command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<(), String> {
+    run_bounded_process(program, args, input, false).map(|_| ())
+}
+
+fn run_command_capture(program: &str, args: &[&str]) -> Result<String, String> {
+    run_bounded_process(program, args, None, true)
+        .map(|buf| String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaylandCapabilities {
+    available: bool,
+    can_write: bool,
+    can_read: bool,
+}
+
+fn wayland_capabilities(
+    display: bool,
+    has_wl_copy: bool,
+    has_wl_paste: bool,
+) -> WaylandCapabilities {
+    WaylandCapabilities {
+        available: display && (has_wl_copy || has_wl_paste),
+        can_write: display && has_wl_copy,
+        can_read: display && has_wl_paste,
+    }
+}
+
+fn wayland_env_capabilities() -> WaylandCapabilities {
+    wayland_capabilities(
+        env_nonempty("WAYLAND_DISPLAY"),
+        executable_in_path("wl-copy"),
+        executable_in_path("wl-paste"),
+    )
+}
+
 pub struct WaylandBackend;
 
 impl WaylandBackend {
@@ -118,11 +195,23 @@ impl Default for WaylandBackend {
 
 impl ClipboardBackend for WaylandBackend {
     fn is_available(&self) -> bool {
-        env_nonempty("WAYLAND_DISPLAY") && executable_in_path("wl-copy")
+        wayland_env_capabilities().available
+    }
+
+    fn can_write(&self) -> bool {
+        wayland_env_capabilities().can_write
+    }
+
+    fn can_read(&self) -> bool {
+        wayland_env_capabilities().can_read
     }
 
     fn write(&self, text: &str) -> Result<(), String> {
         run_command("wl-copy", &[], Some(text.as_bytes()))
+    }
+
+    fn read(&self) -> Result<String, String> {
+        run_command_capture("wl-paste", &["--no-newline"])
     }
 
     fn clear(&self) -> Result<(), String> {
@@ -155,6 +244,13 @@ impl X11Tool {
                 Some(text.as_bytes()),
             ),
             Self::Xsel => run_command("xsel", &["--clipboard", "--input"], Some(text.as_bytes())),
+        }
+    }
+
+    fn read(self) -> Result<String, String> {
+        match self {
+            Self::Xclip => run_command_capture("xclip", &["-selection", "clipboard", "-out"]),
+            Self::Xsel => run_command_capture("xsel", &["--clipboard", "--output"]),
         }
     }
 
@@ -191,6 +287,12 @@ impl ClipboardBackend for X11Backend {
             .write(text)
     }
 
+    fn read(&self) -> Result<String, String> {
+        X11Tool::detect()
+            .ok_or_else(|| "xclip/xsel unavailable".to_string())?
+            .read()
+    }
+
     fn clear(&self) -> Result<(), String> {
         X11Tool::detect()
             .ok_or_else(|| "xclip/xsel unavailable".to_string())?
@@ -209,17 +311,54 @@ impl std::fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardReadError;
+
+impl std::fmt::Display for ClipboardReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "clipboard paste failed: use terminal paste (Ctrl+Shift+V) or install wl-clipboard/xclip"
+        )
+    }
+}
+
+impl std::error::Error for ClipboardReadError {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CopyToken(u64);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PasteToken(u64);
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum ClipboardEvent {
     Copied(CopyToken),
     CopyFailed {
         token: CopyToken,
         error: ClipboardError,
     },
+    Pasted {
+        token: PasteToken,
+        result: Result<String, ClipboardReadError>,
+    },
     Cleared,
+}
+
+impl std::fmt::Debug for ClipboardEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Copied(token) => write!(f, "Copied({token:?})"),
+            Self::CopyFailed { token, error } => {
+                write!(f, "CopyFailed {{ token: {token:?}, error: {error:?} }}")
+            }
+            Self::Pasted { token, result } => match result {
+                Ok(_) => write!(f, "Pasted {{ token: {token:?}, result: Ok(<redacted>) }}"),
+                Err(error) => write!(f, "Pasted {{ token: {token:?}, result: Err({error:?}) }}"),
+            },
+            Self::Cleared => write!(f, "Cleared"),
+        }
+    }
 }
 
 pub struct Osc52Backend<W: Write + Send> {
@@ -264,6 +403,10 @@ impl<W: Write + Send> ClipboardBackend for Osc52Backend<W> {
         self.available
     }
 
+    fn can_read(&self) -> bool {
+        false
+    }
+
     fn write(&self, text: &str) -> Result<(), String> {
         self.write_payload(&B64.encode(text.as_bytes()))
     }
@@ -296,6 +439,7 @@ struct Slot {
 
 struct Core {
     next_gen: u64,
+    next_paste: u64,
     current_gen: u64,
     active_gen: Option<u64>,
     deadline: Option<Instant>,
@@ -487,6 +631,19 @@ fn run_copy(
     }
 }
 
+fn read_first_available(shared: &Shared) -> Result<String, ClipboardReadError> {
+    for slot in &shared.slots {
+        if !slot.backend.can_read() {
+            continue;
+        }
+        let _read = slot.op_lock.read().unwrap_or_else(|e| e.into_inner());
+        if let Ok(text) = slot.backend.read() {
+            return Ok(text);
+        }
+    }
+    Err(ClipboardReadError)
+}
+
 pub struct ClipboardService {
     shared: Arc<Shared>,
 }
@@ -510,6 +667,7 @@ impl ClipboardService {
                 slots,
                 core: Mutex::new(Core {
                     next_gen: 0,
+                    next_paste: 0,
                     current_gen: 0,
                     active_gen: None,
                     deadline: None,
@@ -561,7 +719,7 @@ impl ClipboardService {
                 .slots
                 .iter()
                 .enumerate()
-                .filter(|(_, slot)| slot.backend.is_available())
+                .filter(|(_, slot)| slot.backend.can_write())
                 .map(|(idx, _)| idx)
                 .collect();
             (op_gen, started_at, candidates, previous)
@@ -579,6 +737,26 @@ impl ClipboardService {
             );
         });
         CopyToken(op_gen)
+    }
+
+    pub fn read(&self) -> Result<String, ClipboardReadError> {
+        read_first_available(&self.shared)
+    }
+
+    pub fn read_async(&self) -> PasteToken {
+        let token = {
+            let mut core = lock_core(&self.shared);
+            core.next_paste += 1;
+            PasteToken(core.next_paste)
+        };
+        let worker_shared = self.shared.clone();
+        spawn_tracked(&self.shared, move || {
+            let result = read_first_available(&worker_shared);
+            let mut core = lock_core(&worker_shared);
+            core.events
+                .push_back(ClipboardEvent::Pasted { token, result });
+        });
+        token
     }
 
     pub fn clear(&self) {
@@ -663,5 +841,31 @@ impl ClipboardService {
                 .unwrap_or_else(|e| e.into_inner());
             pending = guard;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_availability_accepts_paste_only() {
+        let caps = wayland_capabilities(true, false, true);
+        assert!(caps.available);
+        assert!(!caps.can_write);
+        assert!(caps.can_read);
+
+        let copy_only = wayland_capabilities(true, true, false);
+        assert!(copy_only.available);
+        assert!(copy_only.can_write);
+        assert!(!copy_only.can_read);
+
+        let neither = wayland_capabilities(true, false, false);
+        assert!(!neither.available);
+
+        let no_display = wayland_capabilities(false, true, true);
+        assert!(!no_display.available);
+        assert!(!no_display.can_write);
+        assert!(!no_display.can_read);
     }
 }

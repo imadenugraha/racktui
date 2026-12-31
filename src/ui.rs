@@ -16,6 +16,7 @@ const MIN_HEIGHT: u16 = 20;
 
 #[derive(Clone, Copy)]
 struct Palette {
+    bg: Color,
     accent: Color,
     accent_fg: Color,
     text: Color,
@@ -26,9 +27,18 @@ struct Palette {
     selected_inactive_bg: Color,
     selected_inactive_fg: Color,
     danger: Color,
+    danger_fg: Color,
     warning: Color,
+    warning_fg: Color,
     success: Color,
     status_bg: Color,
+    status_fg: Color,
+    brand_bg: Color,
+    brand_fg: Color,
+}
+
+const fn rgb(hex: u32) -> Color {
+    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 #[derive(Clone, Copy)]
@@ -44,36 +54,65 @@ impl ButtonKind {
         match self {
             ButtonKind::Normal => (p.button_bg, p.button_fg),
             ButtonKind::Primary => (p.accent, p.accent_fg),
-            ButtonKind::Danger => (p.danger, Color::Black),
-            ButtonKind::Warning => (p.warning, Color::Black),
+            ButtonKind::Danger => (p.danger, p.danger_fg),
+            ButtonKind::Warning => (p.warning, p.warning_fg),
         }
     }
 }
 
 impl Palette {
-    fn for_theme(theme: &str) -> Self {
-        let accent = match theme {
-            "green" => Color::LightGreen,
-            "blue" => Color::LightBlue,
-            "magenta" => Color::LightMagenta,
-            "yellow" => Color::LightYellow,
-            "mono" => Color::White,
-            _ => Color::Cyan,
-        };
+    fn github_dark() -> Self {
         Self {
-            accent,
-            accent_fg: Color::Black,
-            text: Color::White,
-            muted: Color::Gray,
-            border: Color::DarkGray,
-            button_bg: Color::DarkGray,
-            button_fg: Color::White,
-            selected_inactive_bg: Color::DarkGray,
-            selected_inactive_fg: Color::White,
-            danger: Color::LightRed,
-            warning: Color::LightYellow,
-            success: Color::LightGreen,
-            status_bg: Color::DarkGray,
+            bg: rgb(0x0d1117),
+            accent: rgb(0x58a6ff),
+            accent_fg: rgb(0x000000),
+            text: rgb(0xe6edf3),
+            muted: rgb(0x8b949e),
+            border: rgb(0x30363d),
+            button_bg: rgb(0x21262d),
+            button_fg: rgb(0xe6edf3),
+            selected_inactive_bg: rgb(0x30363d),
+            selected_inactive_fg: rgb(0xe6edf3),
+            danger: rgb(0xf85149),
+            danger_fg: rgb(0x000000),
+            warning: rgb(0xd29922),
+            warning_fg: rgb(0x000000),
+            success: rgb(0x3fb950),
+            status_bg: rgb(0x161b22),
+            status_fg: rgb(0xe6edf3),
+            brand_bg: rgb(0x010409),
+            brand_fg: rgb(0x58a6ff),
+        }
+    }
+
+    fn github_white() -> Self {
+        Self {
+            bg: rgb(0xffffff),
+            accent: rgb(0x0969da),
+            accent_fg: rgb(0xffffff),
+            text: rgb(0x1f2328),
+            muted: rgb(0x57606a),
+            border: rgb(0xd0d7de),
+            button_bg: rgb(0xeaeef2),
+            button_fg: rgb(0x1f2328),
+            selected_inactive_bg: rgb(0xd0d7de),
+            selected_inactive_fg: rgb(0x1f2328),
+            danger: rgb(0xcf222e),
+            danger_fg: rgb(0xffffff),
+            warning: rgb(0x9a6700),
+            warning_fg: rgb(0xffffff),
+            success: rgb(0x1a7f37),
+            status_bg: rgb(0xf6f8fa),
+            status_fg: rgb(0x1f2328),
+            brand_bg: rgb(0xffffff),
+            brand_fg: rgb(0x0969da),
+        }
+    }
+
+    fn for_theme(theme: &str) -> Self {
+        match theme {
+            "github-white" => Self::github_white(),
+            _ => Self::github_dark(),
         }
     }
 
@@ -105,6 +144,11 @@ fn modal_block(title: &str, p: Palette) -> Block<'static> {
         .border_style(Style::default().fg(p.accent))
         .title(format!(" {title} "))
         .title_style(Style::default().fg(p.accent).add_modifier(Modifier::BOLD))
+}
+
+fn clear_modal(frame: &mut Frame, rect: Rect, p: Palette) {
+    frame.render_widget(Clear, rect);
+    fill_rect(frame, rect, Style::default().bg(p.bg).fg(p.text));
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -210,21 +254,64 @@ fn render_error_line(frame: &mut Frame, rect: Rect, text: Option<&str>, p: Palet
     }
 }
 
-fn kb_label(k: &KbKey) -> String {
-    match k {
-        KbKey::Char(c) => c.to_string(),
-        KbKey::Shift => "Shift".into(),
-        KbKey::Backspace => "Bksp".into(),
-        KbKey::Space => "Space".into(),
-        KbKey::Enter => "Enter".into(),
+fn render_buttons_row(
+    frame: &mut Frame,
+    area: Rect,
+    y: u16,
+    specs: &[(&str, u16, ClickAction, ButtonKind)],
+    zones: &mut Vec<(Rect, ClickAction)>,
+    p: Palette,
+) {
+    let max_w = area.width.saturating_sub(2);
+    if max_w == 0 || specs.is_empty() {
+        return;
+    }
+    let gap = 2u16;
+    let mut idx = 0;
+    let mut row_y = y;
+    while idx < specs.len() {
+        if row_y + 1 > area.y + area.height {
+            break;
+        }
+        let mut row: Vec<&(&str, u16, ClickAction, ButtonKind)> = Vec::new();
+        let mut total = 0u16;
+        while idx < specs.len() {
+            let spec = &specs[idx];
+            let add = if row.is_empty() {
+                spec.1
+            } else {
+                total + gap + spec.1
+            };
+            if !row.is_empty() && add > max_w {
+                break;
+            }
+            row.push(spec);
+            total = add;
+            idx += 1;
+        }
+        let mut x = area.x + area.width.saturating_sub(total) / 2;
+        for (label, w, action, kind) in row {
+            button(
+                frame,
+                Rect::new(x, row_y, *w, 1),
+                label,
+                zones,
+                action.clone(),
+                *kind,
+                p,
+            );
+            x += *w + gap;
+        }
+        row_y += 1;
     }
 }
 
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        let p = Palette::for_theme(&self.config.theme);
+        fill_rect(frame, area, Style::default().bg(p.bg).fg(p.text));
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-            frame.render_widget(Clear, area);
             let msg = format!(
                 "Terminal too small\nCurrent: {}x{}\nMinimum: {}x{}\nResize the terminal to continue.",
                 area.width, area.height, MIN_WIDTH, MIN_HEIGHT
@@ -233,162 +320,22 @@ impl App {
                 Paragraph::new(msg)
                     .alignment(Alignment::Center)
                     .wrap(Wrap { trim: true })
-                    .style(Style::default().fg(Color::LightYellow)),
+                    .style(Style::default().bg(p.bg).fg(p.warning)),
                 area,
             );
             self.click_zones.clear();
             return;
         }
         let mut zones: Vec<(Rect, ClickAction)> = Vec::new();
-        let p = Palette::for_theme(&self.config.theme);
         match &mut self.mode {
             Mode::Lock(lock) => render_lock(frame, lock, &mut zones, p),
             Mode::ShowCodes(codes) => {
-                render_codes_screen(frame, &codes.codes, &mut zones, p);
+                render_codes_screen(frame, codes, &mut zones, p);
             }
             Mode::Main(main) => render_main(main, frame, &mut zones, &self.config, p),
         }
         self.click_zones = zones;
     }
-}
-
-fn render_keys_rows(
-    frame: &mut Frame,
-    inner: Rect,
-    kb: &KbState,
-    zones: &mut Vec<(Rect, ClickAction)>,
-    p: Palette,
-) {
-    let mut y = inner.y + 3;
-    for row in keyboard_rows(kb.shift) {
-        let len = row.len() as u16;
-        let total = len * 3 - 1;
-        if total > inner.width {
-            // Fallback for unusual widths: pack tighter.
-            let stride = 2;
-            let start_x = inner.x;
-            for (i, key) in row.iter().enumerate() {
-                let x = start_x + i as u16 * stride;
-                if x + 2 > inner.x + inner.width {
-                    break;
-                }
-                button(
-                    frame,
-                    Rect::new(x, y, 2, 1),
-                    &kb_label(key),
-                    zones,
-                    ClickAction::Kb(key.clone()),
-                    ButtonKind::Normal,
-                    p,
-                );
-            }
-        } else {
-            let start_x = inner.x + inner.width.saturating_sub(total) / 2;
-            for (i, key) in row.iter().enumerate() {
-                let x = start_x + i as u16 * 3;
-                button(
-                    frame,
-                    Rect::new(x, y, 2, 1),
-                    &kb_label(key),
-                    zones,
-                    ClickAction::Kb(key.clone()),
-                    ButtonKind::Normal,
-                    p,
-                );
-            }
-        }
-        y += 1;
-    }
-    y += 1;
-    if y < inner.y + inner.height {
-        let actions = [
-            (KbKey::Shift, if kb.shift { "SHIFT" } else { "Shift" }),
-            (KbKey::Space, "Space"),
-            (KbKey::Backspace, "Bksp"),
-            (KbKey::Enter, "Enter"),
-        ];
-        let w = 12u16;
-        let total = w * 4 + 3;
-        let start_x = inner.x + inner.width.saturating_sub(total) / 2;
-        for (i, (key, label)) in actions.iter().enumerate() {
-            let kind = if matches!(key, KbKey::Enter) || (matches!(key, KbKey::Shift) && kb.shift) {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Normal
-            };
-            button(
-                frame,
-                Rect::new(start_x + i as u16 * (w + 1), y, w, 1),
-                label,
-                zones,
-                ClickAction::Kb(key.clone()),
-                kind,
-                p,
-            );
-        }
-    }
-}
-
-fn render_keyboard_modal(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    kb: &KbState,
-    error: Option<&str>,
-    hint: &str,
-    zones: &mut Vec<(Rect, ClickAction)>,
-    p: Palette,
-) -> Rect {
-    let modal = centered_rect(area, 74, 13);
-    frame.render_widget(Clear, modal);
-    frame.render_widget(modal_block(title, p), modal);
-    let inner = Rect::new(
-        modal.x + 2,
-        modal.y + 1,
-        modal.width.saturating_sub(4),
-        modal.height.saturating_sub(2),
-    );
-    let masked: String = "•".repeat(kb.input.chars().count());
-    let line = if masked.is_empty() {
-        Line::from(vec![
-            Span::styled(
-                "> ",
-                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "use the on-screen keyboard below",
-                Style::default().fg(p.muted),
-            ),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(
-                "> ",
-                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(masked, Style::default().fg(p.text)),
-        ])
-    };
-    frame.render_widget(
-        Paragraph::new(line),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    if error.is_some() {
-        render_error_line(
-            frame,
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-            error,
-            p,
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(truncate(hint, inner.width as usize))
-                .style(Style::default().fg(p.muted)),
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        );
-    }
-    render_keys_rows(frame, inner, kb, zones, p);
-    modal
 }
 
 fn render_lock(
@@ -414,7 +361,8 @@ fn render_lock(
         LockUi::ImportPath { .. }
         | LockUi::ImportPassphrase { .. }
         | LockUi::ImportNew { .. }
-        | LockUi::ImportConfirm { .. } => "Import vault",
+        | LockUi::ImportConfirm { .. }
+        | LockUi::ImportReplace { .. } => "Import vault",
     };
     frame.render_widget(
         Paragraph::new(title)
@@ -433,22 +381,25 @@ fn render_lock(
                 false,
                 error.as_deref(),
                 "Enter: continue | Esc: back",
+                "type a file path",
                 p,
             );
             let y = modal.y + modal.height + 1;
-            if y + 1 <= area.y + area.height {
-                let bw = 12;
-                let x = area.x + area.width.saturating_sub(bw) / 2;
-                button(
-                    frame,
-                    Rect::new(x, y, bw, 1),
-                    "Back",
-                    zones,
+            let specs = [
+                (
+                    "Paste [Ctrl+V]",
+                    16,
+                    ClickAction::SecretPaste,
+                    ButtonKind::Normal,
+                ),
+                (
+                    "Back [Esc]",
+                    12,
                     ClickAction::LockCancel,
                     ButtonKind::Normal,
-                    p,
-                );
-            }
+                ),
+            ];
+            render_buttons_row(frame, area, y, &specs, zones, p);
         }
         LockUi::ImportPassphrase { input, error, .. } => {
             let modal = render_text_input_modal(
@@ -459,132 +410,211 @@ fn render_lock(
                 true,
                 error.as_deref(),
                 "Enter: unlock export | Esc: back",
+                "type passphrase (hidden)",
                 p,
             );
             let y = modal.y + modal.height + 1;
-            if y + 1 <= area.y + area.height {
-                let bw = 12;
-                let x = area.x + area.width.saturating_sub(bw) / 2;
-                button(
-                    frame,
-                    Rect::new(x, y, bw, 1),
-                    "Back",
-                    zones,
+            let specs = [
+                (
+                    "Paste [Ctrl+V]",
+                    16,
+                    ClickAction::SecretPaste,
+                    ButtonKind::Normal,
+                ),
+                (
+                    "Back [Esc]",
+                    12,
                     ClickAction::LockCancel,
                     ButtonKind::Normal,
+                ),
+            ];
+            render_buttons_row(frame, area, y, &specs, zones, p);
+        }
+        LockUi::ImportReplace { backup, error, .. } => {
+            let modal = centered_rect(area, 70.min(area.width), 11);
+            clear_modal(frame, modal, p);
+            frame.render_widget(modal_block("Replace Vault?", p), modal);
+            let inner = Rect::new(
+                modal.x + 2,
+                modal.y + 1,
+                modal.width.saturating_sub(4),
+                modal.height.saturating_sub(2),
+            );
+            let mut lines = vec![
+                Line::from("Import will replace the current Vault."),
+                Line::from("New Backup Codes will be generated after import."),
+                Line::from(""),
+            ];
+            if let Some(path) = backup {
+                lines.push(Line::from(format!("Old Vault backup: {}", path.display())));
+            } else {
+                lines.push(Line::from("No existing Vault to back up."));
+            }
+            lines.push(Line::from(
+                "Rollback: copy the backup file back to the Vault path.",
+            ));
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            if error.is_some() {
+                render_error_line(
+                    frame,
+                    Rect::new(inner.x, modal.y + modal.height - 2, inner.width, 1),
+                    error.as_deref(),
                     p,
                 );
             }
+            let specs = [
+                (
+                    "Replace Vault [y]",
+                    17,
+                    ClickAction::LockReplaceConfirm,
+                    ButtonKind::Danger,
+                ),
+                (
+                    "Cancel [Esc]",
+                    14,
+                    ClickAction::LockCancel,
+                    ButtonKind::Normal,
+                ),
+            ];
+            render_buttons_row(frame, area, modal.y + modal.height + 1, &specs, zones, p);
         }
         other => {
-            let (prompt, kb, error, hint) = match other {
-                LockUi::Password { kb, error } => (
+            let (prompt, secret, error, hint, can_generate) = match other {
+                LockUi::Password { secret, error } => (
                     "Master password",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type or Paste [Ctrl+V] | Enter: unlock | Ctrl+B backup | Ctrl+I import",
+                    false,
                 ),
-                LockUi::SetupEnter { kb, error } => (
+                LockUi::SetupEnter { secret, error } => (
                     "New master password (min 12 chars)",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Generate [Ctrl+G] | Enter: continue",
+                    true,
                 ),
-                LockUi::SetupConfirm { kb, error, .. } => (
+                LockUi::SetupConfirm { secret, error, .. } => (
                     "Confirm master password",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Copy [Ctrl+Y] | Enter: confirm",
+                    false,
                 ),
-                LockUi::BackupEnter { kb, error } => (
-                    "Backup code",
-                    kb,
+                LockUi::BackupEnter { secret, error } => (
+                    "Backup Code",
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type or Paste [Ctrl+V] | Enter: unlock | Esc: back",
+                    false,
                 ),
-                LockUi::BackupNew { kb, error, .. } => (
+                LockUi::BackupNew { secret, error, .. } => (
                     "New master password (min 12 chars)",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Generate [Ctrl+G] | Enter: continue",
+                    true,
                 ),
-                LockUi::BackupConfirm { kb, error, .. } => (
+                LockUi::BackupConfirm { secret, error, .. } => (
                     "Confirm new master password",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Copy [Ctrl+Y] | Enter: confirm",
+                    false,
                 ),
-                LockUi::ImportNew { kb, error, .. } => (
+                LockUi::ImportNew { secret, error, .. } => (
                     "New master password (min 12 chars)",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Generate [Ctrl+G] | Enter: continue",
+                    true,
                 ),
-                LockUi::ImportConfirm { kb, error, .. } => (
+                LockUi::ImportConfirm { secret, error, .. } => (
                     "Confirm new master password",
-                    kb,
+                    secret,
                     error,
-                    "Click keys with the mouse; keyboard typing is disabled",
+                    "Type, Paste [Ctrl+V], or Copy [Ctrl+Y] | Enter: confirm",
+                    false,
                 ),
                 _ => unreachable!(),
             };
-            let modal =
-                render_keyboard_modal(frame, area, prompt, kb, error.as_deref(), hint, zones, p);
+            let generated = secret.generated;
+            let modal = render_text_input_modal(
+                frame,
+                area,
+                prompt,
+                &secret.text,
+                !generated,
+                error.as_deref(),
+                hint,
+                "type or Ctrl+V paste",
+                p,
+            );
             let y = modal.y + modal.height + 1;
             if y + 1 > area.y + area.height {
                 return;
             }
+            let mut specs: Vec<(&str, u16, ClickAction, ButtonKind)> = vec![(
+                "Paste [Ctrl+V]",
+                16,
+                ClickAction::SecretPaste,
+                ButtonKind::Normal,
+            )];
+            if can_generate {
+                specs.push((
+                    "Generate [Ctrl+G]",
+                    19,
+                    ClickAction::SecretGenerate,
+                    ButtonKind::Primary,
+                ));
+            }
+            if generated {
+                specs.push((
+                    "Copy [Ctrl+Y]",
+                    15,
+                    ClickAction::SecretCopy,
+                    ButtonKind::Normal,
+                ));
+            }
             match other {
                 LockUi::Password { .. } => {
-                    let specs = [
-                        ("Use backup code", 18, ClickAction::LockBackup),
-                        ("Import vault", 14, ClickAction::LockImport),
-                        ("Quit", 8, ClickAction::LockQuit),
-                    ];
-                    let gap = 2;
-                    let total: u16 = specs.iter().map(|(_, w, _)| *w).sum::<u16>() + gap * 2;
-                    let start = area.x + area.width.saturating_sub(total) / 2;
-                    let mut x = start;
-                    for (label, w, action) in specs {
-                        button(
-                            frame,
-                            Rect::new(x, y, w, 1),
-                            label,
-                            zones,
-                            action,
-                            ButtonKind::Normal,
-                            p,
-                        );
-                        x += w + gap;
-                    }
-                }
-                LockUi::SetupEnter { .. } | LockUi::SetupConfirm { .. } => {
-                    let bw = 10;
-                    let x = area.x + area.width.saturating_sub(bw) / 2;
-                    button(
-                        frame,
-                        Rect::new(x, y, bw, 1),
-                        "Quit",
-                        zones,
+                    specs.push((
+                        "Use backup code [Ctrl+B]",
+                        26,
+                        ClickAction::LockBackup,
+                        ButtonKind::Normal,
+                    ));
+                    specs.push((
+                        "Import vault [Ctrl+I]",
+                        23,
+                        ClickAction::LockImport,
+                        ButtonKind::Normal,
+                    ));
+                    specs.push((
+                        "Quit [Ctrl+Q]",
+                        15,
                         ClickAction::LockQuit,
                         ButtonKind::Normal,
-                        p,
-                    );
+                    ));
+                }
+                LockUi::SetupEnter { .. } | LockUi::SetupConfirm { .. } => {
+                    specs.push((
+                        "Quit [Ctrl+Q]",
+                        15,
+                        ClickAction::LockQuit,
+                        ButtonKind::Normal,
+                    ));
                 }
                 _ => {
-                    let bw = 10;
-                    let x = area.x + area.width.saturating_sub(bw) / 2;
-                    button(
-                        frame,
-                        Rect::new(x, y, bw, 1),
-                        "Back",
-                        zones,
+                    specs.push((
+                        "Back [Esc]",
+                        12,
                         ClickAction::LockCancel,
                         ButtonKind::Normal,
-                        p,
-                    );
+                    ));
                 }
             }
+            render_buttons_row(frame, area, y, &specs, zones, p);
         }
     }
 }
@@ -597,10 +627,11 @@ fn render_text_input_modal(
     masked: bool,
     error: Option<&str>,
     hint: &str,
+    placeholder: &str,
     p: Palette,
 ) -> Rect {
     let modal = centered_rect(area, 70, 9);
-    frame.render_widget(Clear, modal);
+    clear_modal(frame, modal, p);
     frame.render_widget(modal_block(title, p), modal);
     let inner = Rect::new(
         modal.x + 2,
@@ -619,14 +650,7 @@ fn render_text_input_modal(
                 "> ",
                 Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                if masked {
-                    "type passphrase (hidden)"
-                } else {
-                    "type a file path"
-                },
-                Style::default().fg(p.muted),
-            ),
+            Span::styled(placeholder, Style::default().fg(p.muted)),
         ])
     } else {
         Line::from(vec![
@@ -657,73 +681,107 @@ fn render_text_input_modal(
     modal
 }
 
-fn codes_lines(codes: &[String], two_cols: bool) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = vec![
-        Line::from("Shown once. Store offline; each code is single-use."),
-        Line::from("Using one forces a new master password and new codes."),
-        Line::from(""),
-    ];
-    if two_cols && codes.len() > 5 {
-        let rows = (codes.len() + 1) / 2;
-        for i in 0..rows {
-            let left = codes
-                .get(i)
-                .map(|c| format!("{:>2}. {:<31}", i + 1, c))
-                .unwrap_or_default();
-            let right = codes
-                .get(i + rows)
-                .map(|c| format!("{:>2}. {:<31}", i + rows + 1, c))
-                .unwrap_or_default();
-            lines.push(Line::from(format!("  {left}  {right}")));
+fn render_backup_codes_card(
+    frame: &mut Frame,
+    area: Rect,
+    codes: &[String],
+    selected: usize,
+    feedback: Option<&(String, bool)>,
+    zones: &mut Vec<(Rect, ClickAction)>,
+    p: Palette,
+) {
+    let width = 46.min(area.width.saturating_sub(2)).max(40);
+    let height = 14.min(area.height.saturating_sub(4)).max(10);
+    let modal = centered_rect(area, width, height);
+    clear_modal(frame, modal, p);
+    frame.render_widget(modal_block("backup codes", p), modal);
+    let inner = Rect::new(
+        modal.x + 2,
+        modal.y + 1,
+        modal.width.saturating_sub(4),
+        modal.height.saturating_sub(2),
+    );
+    frame.render_widget(
+        Paragraph::new(truncate(
+            "Shown once. Store offline. Single-use.",
+            inner.width as usize,
+        ))
+        .style(Style::default().fg(p.muted)),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let list_y = inner.y + 1;
+    let row_h = inner.height.saturating_sub(2);
+    for (i, code) in codes.iter().enumerate() {
+        let i_u16 = i as u16;
+        if i_u16 >= row_h {
+            break;
         }
-    } else {
-        for (i, code) in codes.iter().enumerate() {
-            lines.push(Line::from(format!("  {:>2}. {}", i + 1, code)));
-        }
+        let y = list_y + i_u16;
+        let is_selected = i == selected.min(codes.len().saturating_sub(1));
+        let marker = if is_selected { ">" } else { " " };
+        let text = format!("{marker} {:>2}. {code}", i + 1);
+        let style = if is_selected {
+            p.selected(true)
+        } else {
+            Style::default().fg(p.text)
+        };
+        let row = Rect::new(inner.x, y, inner.width, 1);
+        frame.render_widget(
+            Paragraph::new(truncate(&text, inner.width as usize)).style(style),
+            row,
+        );
+        zones.push((row, ClickAction::CodesSelect(i)));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from("Save all codes before continuing."));
-    lines
+    let button_y = modal.y + modal.height + 1;
+    let specs = [
+        (
+            "Copy code [c]",
+            15,
+            ClickAction::CodesCopySelected,
+            ButtonKind::Normal,
+        ),
+        (
+            "Copy all [a]",
+            13,
+            ClickAction::CodesCopyAll,
+            ButtonKind::Normal,
+        ),
+        (
+            "Continue [Enter]",
+            17,
+            ClickAction::CodesContinue,
+            ButtonKind::Primary,
+        ),
+    ];
+    render_buttons_row(frame, area, button_y, &specs, zones, p);
+    if let Some((text, error)) = feedback
+        && inner.height > 0
+    {
+        let style = if *error {
+            Style::default().fg(p.danger).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.muted)
+        };
+        frame.render_widget(
+            Paragraph::new(truncate(text, inner.width as usize)).style(style),
+            Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+        );
+    }
 }
 
 fn render_codes_screen(
     frame: &mut Frame,
-    codes: &[String],
+    ui: &mut CodesUi,
     zones: &mut Vec<(Rect, ClickAction)>,
     p: Palette,
 ) {
-    let area = frame.area();
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(p.accent))
-            .title(" racktui — backup codes "),
-        area,
-    );
-    let inner = Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
-    );
-    let two_cols = inner.width >= 74;
-    let lines = codes_lines(codes, two_cols);
-    let content_h = inner.height.saturating_sub(2);
-    frame.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        Rect::new(inner.x, inner.y, inner.width, content_h),
-    );
-    let bw = 24u16;
-    let x = inner.x + inner.width.saturating_sub(bw) / 2;
-    let y = area.y + area.height - 3;
-    button(
+    render_backup_codes_card(
         frame,
-        Rect::new(x, y, bw, 1),
-        "I have saved these codes",
+        frame.area(),
+        &ui.codes,
+        ui.selected,
+        ui.feedback.as_ref(),
         zones,
-        ClickAction::CodesContinue,
-        ButtonKind::Primary,
         p,
     );
 }
@@ -763,7 +821,10 @@ fn render_main(
             .and_then(|i| main.tabs.get(i))
             .map(|t| t.parser.screen().scrollback())
             .unwrap_or(0);
-        ("Ctrl+B: n/p tab · u UI · q close · l lock".to_string(), sb)
+        (
+            "Ctrl+B u: UI · Ctrl+B n/p: tab · Ctrl+B q: close · Ctrl+B l: lock".to_string(),
+            sb,
+        )
     } else {
         ("? help  Ctrl+L lock".to_string(), 0)
     };
@@ -787,9 +848,9 @@ fn render_status_bar(
     p: Palette,
 ) {
     let (bg, fg) = if error {
-        (p.danger, Color::Black)
+        (p.danger, p.danger_fg)
     } else {
-        (p.status_bg, p.text)
+        (p.status_bg, p.status_fg)
     };
     fill_rect(frame, rect, Style::default().bg(bg).fg(fg));
     let full = truncate(&format!(" {message}"), rect.width as usize);
@@ -801,12 +862,9 @@ fn render_status_bar(
             .buffer_mut()
             .set_string(rect.x, rect.y, &full, Style::default().bg(bg).fg(fg));
         let hx = rect.x + rect.width - hint_w;
-        frame.buffer_mut().set_string(
-            hx,
-            rect.y,
-            &hint_text,
-            Style::default().bg(bg).fg(Color::Gray),
-        );
+        frame
+            .buffer_mut()
+            .set_string(hx, rect.y, &hint_text, Style::default().bg(bg).fg(p.muted));
     } else {
         frame.buffer_mut().set_string(
             rect.x,
@@ -828,19 +886,42 @@ fn render_top_bar(
     zones: &mut Vec<(Rect, ClickAction)>,
     p: Palette,
 ) {
-    fill_rect(frame, area, Style::default().bg(p.status_bg).fg(p.text));
+    fill_rect(
+        frame,
+        area,
+        Style::default().bg(p.status_bg).fg(p.status_fg),
+    );
     let mut x = area.x;
     let brand = " racktui ";
-    frame.buffer_mut().set_string(
-        x,
-        area.y,
-        truncate(brand, area.width as usize),
-        Style::default()
-            .bg(Color::Black)
-            .fg(p.accent)
-            .add_modifier(Modifier::BOLD),
-    );
-    x += brand.chars().count() as u16;
+    let brand_w = brand.chars().count() as u16;
+    if x + brand_w <= area.x + area.width {
+        frame.buffer_mut().set_string(
+            x,
+            area.y,
+            brand,
+            Style::default()
+                .bg(p.brand_bg)
+                .fg(p.brand_fg)
+                .add_modifier(Modifier::BOLD),
+        );
+        zones.push((Rect::new(x, area.y, brand_w, 1), ClickAction::UiTab));
+        x += brand_w;
+    }
+    let ui_label = " UI ";
+    let ui_w = ui_label.chars().count() as u16;
+    if x + ui_w <= area.x + area.width {
+        let style = if main.terminal_focus {
+            Style::default().bg(p.status_bg).fg(p.status_fg)
+        } else {
+            Style::default()
+                .bg(p.accent)
+                .fg(p.accent_fg)
+                .add_modifier(Modifier::BOLD)
+        };
+        frame.buffer_mut().set_string(x, area.y, ui_label, style);
+        zones.push((Rect::new(x, area.y, ui_w, 1), ClickAction::UiTab));
+        x += ui_w;
+    }
     for (i, tab) in main.tabs.iter().enumerate() {
         let base = if tab.error.is_some() {
             format!("! {} ", tab.title)
@@ -853,7 +934,7 @@ fn render_top_bar(
         if x + w > area.x + area.width {
             break;
         }
-        let active = main.active_tab == Some(i);
+        let active = main.terminal_focus && main.active_tab == Some(i);
         let style = if active {
             Style::default()
                 .bg(p.accent)
@@ -861,13 +942,13 @@ fn render_top_bar(
                 .add_modifier(Modifier::BOLD)
         } else if tab.error.is_some() {
             Style::default()
-                .bg(p.status_bg)
-                .fg(p.danger)
+                .bg(p.danger)
+                .fg(p.danger_fg)
                 .add_modifier(Modifier::BOLD)
         } else if tab.closed {
-            Style::default().bg(p.status_bg).fg(p.muted)
+            Style::default().bg(p.bg).fg(p.muted)
         } else {
-            Style::default().bg(p.status_bg).fg(p.text)
+            Style::default().bg(p.status_bg).fg(p.status_fg)
         };
         frame.buffer_mut().set_string(x, area.y, &base, style);
         zones.push((Rect::new(x, area.y, w, 1), ClickAction::Tab(i)));
@@ -1140,13 +1221,21 @@ fn action_specs(main: &MainState) -> Vec<ActionSpec> {
             },
         ],
         3 => {
-            let connected = main.transfer.handle.is_some();
-            vec![
+            let connected = main.transfer.handle.is_some() || main.transfer.connecting;
+            let mut actions = vec![if connected {
+                ActionSpec {
+                    label: "Disconnect [Ctrl+D]",
+                    cmd: UiCommand::TransferDisconnect,
+                    kind: normal,
+                }
+            } else {
                 ActionSpec {
                     label: "Connect [c]",
                     cmd: UiCommand::TransferConnect,
-                    kind: if connected { normal } else { primary },
-                },
+                    kind: primary,
+                }
+            }];
+            actions.extend([
                 ActionSpec {
                     label: "Upload [u]",
                     cmd: UiCommand::TransferUpload,
@@ -1182,7 +1271,8 @@ fn action_specs(main: &MainState) -> Vec<ActionSpec> {
                     cmd: UiCommand::TransferCancel,
                     kind: normal,
                 },
-            ]
+            ]);
+            actions
         }
         _ => Vec::new(),
     }
@@ -1832,9 +1922,15 @@ fn render_transfer(
         );
         frame.render_widget(
             Gauge::default()
-                .gauge_style(Style::default().fg(p.accent).bg(Color::DarkGray))
+                .gauge_style(Style::default().fg(p.accent).bg(p.border))
                 .ratio(ratio)
-                .label(truncate(&label, layout[2].width as usize)),
+                .label(Span::styled(
+                    truncate(&label, layout[2].width as usize),
+                    Style::default()
+                        .fg(p.accent_fg)
+                        .bg(p.accent)
+                        .add_modifier(Modifier::BOLD),
+                )),
             layout[2],
         );
     } else {
@@ -1973,8 +2069,8 @@ fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: 
                 };
                 let contents = cell.contents();
                 let sym = if contents.is_empty() { " " } else { contents };
-                let mut fg = vt_color(cell.fgcolor());
-                let mut bg = vt_color(cell.bgcolor());
+                let mut fg = vt_color(cell.fgcolor(), p.text);
+                let mut bg = vt_color(cell.bgcolor(), p.bg);
                 if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                 }
@@ -2003,7 +2099,7 @@ fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: 
     }
     if let Some(err) = &tab.error {
         let modal = centered_rect(inner, inner.width.min(72), 8);
-        frame.render_widget(Clear, modal);
+        clear_modal(frame, modal, p);
         frame.render_widget(
             Block::default()
                 .borders(Borders::ALL)
@@ -2025,18 +2121,38 @@ fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: 
         );
     } else if !tab.status.is_empty() && !tab.closed {
         let modal = centered_rect(inner, inner.width.min(52), 5);
-        frame.render_widget(Clear, modal);
+        clear_modal(frame, modal, p);
         frame.render_widget(modal_block("terminal", p), modal);
         frame.render_widget(
             Paragraph::new(tab.status.clone()).style(Style::default().fg(p.text)),
             Rect::new(modal.x + 2, modal.y + 1, modal.width.saturating_sub(4), 1),
         );
+    } else if tab.closed {
+        let banner = Rect::new(
+            inner.x,
+            inner.y + inner.height.saturating_sub(1),
+            inner.width,
+            1,
+        );
+        fill_rect(
+            frame,
+            banner,
+            Style::default().bg(p.status_bg).fg(p.status_fg),
+        );
+        frame.render_widget(
+            Paragraph::new(truncate(
+                "Session closed. Ctrl+B u: UI | Ctrl+B q: close tab",
+                inner.width as usize,
+            ))
+            .style(Style::default().bg(p.status_bg).fg(p.status_fg)),
+            banner,
+        );
     }
 }
 
-fn vt_color(c: vt100::Color) -> Color {
+fn vt_color(c: vt100::Color, default: Color) -> Color {
     match c {
-        vt100::Color::Default => Color::Reset,
+        vt100::Color::Default => default,
         vt100::Color::Idx(i) => match i {
             0 => Color::Black,
             1 => Color::Red,
@@ -2071,7 +2187,7 @@ fn render_overlay(
         Overlay::None => {}
         Overlay::Help => {
             let modal = centered_rect(area, 74, 18);
-            frame.render_widget(Clear, modal);
+            clear_modal(frame, modal, p);
             frame.render_widget(modal_block("help / shortcuts", p), modal);
             let inner = Rect::new(
                 modal.x + 2,
@@ -2085,7 +2201,7 @@ fn render_overlay(
                 "Hosts: Enter connect | s SFTP | n new | e edit | d delete | f folder | / filter | r reveal/rename | y copy password",
                 "Keys: n generate | i import | r reveal | c copy public | y copy private | d delete",
                 "Tunnels: Enter/Space start/stop | n new | e edit | d delete",
-                "Transfer: Tab pane | Enter open/transfer | u upload | d download | m mkdir | r rename | x delete | c connect | Esc cancel",
+                "Transfer: Tab pane | Enter open/transfer | u upload | d download | m mkdir | r rename | x delete | c connect | Ctrl+D disconnect | Esc cancel",
                 "Terminal: Ctrl+B n/p or 1-9 tabs | Ctrl+B u UI | Ctrl+B q close | Ctrl+B l lock",
                 "",
                 "Mouse: click rows, folders, tabs, buttons, and modals; wheel scrolls lists and terminal scrollback.",
@@ -2114,47 +2230,21 @@ fn render_overlay(
                 p,
             );
         }
-        Overlay::ShowCodes(codes) => {
-            let width = 78.min(area.width.saturating_sub(2)).max(40);
-            let inner_w = width.saturating_sub(4);
-            let two_cols = inner_w >= 74;
-            let height = if two_cols { 14 } else { 19 };
-            let modal = centered_rect(area, width, height);
-            frame.render_widget(Clear, modal);
-            frame.render_widget(modal_block("new backup codes", p), modal);
-            let inner = Rect::new(
-                modal.x + 2,
-                modal.y + 1,
-                modal.width.saturating_sub(4),
-                modal.height.saturating_sub(2),
-            );
-            let lines = codes_lines(codes, two_cols);
-            let content_h = inner.height.saturating_sub(2);
-            frame.render_widget(
-                Paragraph::new(lines).wrap(Wrap { trim: false }),
-                Rect::new(inner.x, inner.y, inner.width, content_h),
-            );
-            let bw = 24u16;
-            let rect = Rect::new(
-                inner.x + inner.width.saturating_sub(bw) / 2,
-                modal.y + modal.height - 2,
-                bw,
-                1,
-            );
-            button(
+        Overlay::ShowCodes(overlay) => {
+            render_backup_codes_card(
                 frame,
-                rect,
-                "I have saved these codes",
+                area,
+                &overlay.codes,
+                overlay.selected,
+                overlay.feedback.as_ref(),
                 zones,
-                ClickAction::CodesContinue,
-                ButtonKind::Primary,
                 p,
             );
         }
         Overlay::Form(form) => {
             let n = form.fields.len() as u16;
             let modal = centered_rect(area, 76.min(area.width.saturating_sub(2)), n + 6);
-            frame.render_widget(Clear, modal);
+            clear_modal(frame, modal, p);
             frame.render_widget(modal_block(&form.title.clone(), p), modal);
             let inner = Rect::new(
                 modal.x + 2,
@@ -2202,8 +2292,11 @@ fn render_overlay(
                 p,
             );
             frame.render_widget(
-                Paragraph::new("Tab next | < > change choice | Enter save | Esc cancel")
-                    .style(Style::default().fg(p.muted)),
+                Paragraph::new(truncate(
+                    "Tab next | < > choice | Ctrl+V paste | Enter save | Esc cancel",
+                    inner.width as usize,
+                ))
+                .style(Style::default().fg(p.muted)),
                 Rect::new(inner.x, inner.y + n + 1, inner.width, 1),
             );
             let bw = 14u16;
@@ -2226,10 +2319,22 @@ fn render_overlay(
                 ButtonKind::Normal,
                 p,
             );
+            let paste_w = 15u16;
+            if inner.width > bw * 2 + 4 + paste_w {
+                button(
+                    frame,
+                    Rect::new(inner.x + inner.width - paste_w, y, paste_w, 1),
+                    "Paste [Ctrl+V]",
+                    zones,
+                    ClickAction::FormPaste,
+                    ButtonKind::Normal,
+                    p,
+                );
+            }
         }
         Overlay::Confirm(confirm) => {
             let modal = centered_rect(area, 62.min(area.width.saturating_sub(2)), 9);
-            frame.render_widget(Clear, modal);
+            clear_modal(frame, modal, p);
             frame.render_widget(modal_block(&confirm.title.clone(), p), modal);
             let inner = Rect::new(
                 modal.x + 2,
@@ -2258,7 +2363,7 @@ fn render_overlay(
             button(
                 frame,
                 Rect::new(start + bw + 3, y, bw, 1),
-                "No [n]",
+                "No [n/Esc]",
                 zones,
                 ClickAction::ConfirmNo,
                 ButtonKind::Normal,
@@ -2266,8 +2371,8 @@ fn render_overlay(
             );
         }
         Overlay::HostKey(hk) => {
-            let modal = centered_rect(area, 72.min(area.width.saturating_sub(2)), 12);
-            frame.render_widget(Clear, modal);
+            let modal = centered_rect(area, 76.min(area.width.saturating_sub(2)), 14);
+            clear_modal(frame, modal, p);
             let title = if hk.mismatch {
                 "HOST KEY CHANGED"
             } else {
@@ -2287,25 +2392,39 @@ fn render_overlay(
                 )),
                 Line::from(format!("key type: {}", hk.key_type)),
                 Line::from(""),
-                Line::from(Span::styled(
-                    format!("fingerprint: {}", hk.fingerprint),
-                    Style::default().fg(p.warning).add_modifier(Modifier::BOLD),
-                )),
-                Line::from(""),
             ];
             if hk.mismatch {
+                if let Some(trusted) = &hk.trusted_fingerprint {
+                    lines.push(Line::from(Span::styled(
+                        format!("trusted: {trusted}"),
+                        Style::default().fg(p.muted),
+                    )));
+                }
                 lines.push(Line::from(Span::styled(
-                    "WARNING: fingerprint differs from the trusted record.",
+                    format!("new:     {}", hk.fingerprint),
+                    Style::default().fg(p.warning).add_modifier(Modifier::BOLD),
+                )));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    "WARNING: server key changed. Possible MITM attack.",
                     Style::default().fg(p.danger).add_modifier(Modifier::BOLD),
                 )));
+                lines.push(Line::from(
+                    "Compare BOTH fingerprints with the server out of band.",
+                ));
             } else {
+                lines.push(Line::from(Span::styled(
+                    format!("fingerprint: {}", hk.fingerprint),
+                    Style::default().fg(p.warning).add_modifier(Modifier::BOLD),
+                )));
+                lines.push(Line::from(""));
                 lines.push(Line::from(
                     "First connection to this host (trust on first use).",
                 ));
+                lines.push(Line::from(
+                    "Only trust if you verified this fingerprint out of band.",
+                ));
             }
-            lines.push(Line::from(
-                "Only trust if you verified this fingerprint out of band.",
-            ));
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
             let y = modal.y + modal.height - 2;
             let bw = 14u16;
@@ -2326,7 +2445,7 @@ fn render_overlay(
             button(
                 frame,
                 Rect::new(start + bw + 3, y, bw, 1),
-                "Reject [n]",
+                "Reject [n/Esc]",
                 zones,
                 ClickAction::HostKeyNo,
                 ButtonKind::Normal,
@@ -2335,7 +2454,7 @@ fn render_overlay(
         }
         Overlay::Conflict(conflict) => {
             let modal = centered_rect(area, 66.min(area.width.saturating_sub(2)), 9);
-            frame.render_widget(Clear, modal);
+            clear_modal(frame, modal, p);
             frame.render_widget(modal_block("File exists", p), modal);
             let inner = Rect::new(
                 modal.x + 2,
@@ -2389,30 +2508,52 @@ fn render_overlay(
                 PwStep::New => "Change master password — new password (min 12)",
                 PwStep::Confirm => "Change master password — confirm new password",
             };
-            let modal = render_keyboard_modal(
+            let hint = match flow.step {
+                PwStep::Current => "Type or Paste [Ctrl+V] | Enter: continue | Esc: cancel",
+                PwStep::New => "Type, Paste [Ctrl+V], or Generate [Ctrl+G] | Enter: continue",
+                PwStep::Confirm => "Type, Paste [Ctrl+V], or Copy [Ctrl+Y] | Enter: confirm",
+            };
+            let modal = render_text_input_modal(
                 frame,
                 area,
                 title,
-                &flow.kb,
+                &flow.secret.text,
+                !flow.secret.generated,
                 flow.error.as_deref(),
-                "Click keys with the mouse; Esc cancels",
-                zones,
+                hint,
+                "type or Ctrl+V paste",
                 p,
             );
             let y = modal.y + modal.height + 1;
-            if y + 1 <= area.y + area.height {
-                let bw = 12;
-                let x = area.x + area.width.saturating_sub(bw) / 2;
-                button(
-                    frame,
-                    Rect::new(x, y, bw, 1),
-                    "Cancel [Esc]",
-                    zones,
-                    ClickAction::ModalCancel,
-                    ButtonKind::Normal,
-                    p,
-                );
+            let mut specs: Vec<(&str, u16, ClickAction, ButtonKind)> = vec![(
+                "Paste [Ctrl+V]",
+                16,
+                ClickAction::SecretPaste,
+                ButtonKind::Normal,
+            )];
+            if flow.step == PwStep::New {
+                specs.push((
+                    "Generate [Ctrl+G]",
+                    19,
+                    ClickAction::SecretGenerate,
+                    ButtonKind::Primary,
+                ));
             }
+            if flow.secret.generated {
+                specs.push((
+                    "Copy [Ctrl+Y]",
+                    15,
+                    ClickAction::SecretCopy,
+                    ButtonKind::Normal,
+                ));
+            }
+            specs.push((
+                "Cancel [Esc]",
+                14,
+                ClickAction::ModalCancel,
+                ButtonKind::Normal,
+            ));
+            render_buttons_row(frame, area, y, &specs, zones, p);
         }
     }
 }

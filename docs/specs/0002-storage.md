@@ -5,7 +5,7 @@ Persist Vault/config safely on Linux (XDG paths), keep private files private,
 and prevent two processes from corrupting the same Vault.
 
 ## Requirements
-- **STORAGE-1**: `Paths` derives vault/config/lock under the data/config dirs; missing config loads defaults (`auto_lock_secs=300`, `mouse=true`, `theme=default`).
+- **STORAGE-1**: `Paths` derives vault/config/lock under the data/config dirs; missing config loads defaults (`auto_lock_secs=300`, `mouse=true`, `theme=github-dark`).
 - **STORAGE-2**: Config file overrides defaults and missing fields fall back to defaults.
 - **STORAGE-3**: `write_private` creates/replaces files with mode `0600` and no temporary file remains after a successful write.
 - **STORAGE-4**: `backup_vault` copies an existing Vault to `vault.bak-<unix-secs>` with mode `0600`; returns `None` when no Vault exists.

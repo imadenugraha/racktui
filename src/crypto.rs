@@ -211,6 +211,42 @@ fn decode_backup_code(code: &str) -> Result<Vec<u8>> {
     Ok(acc.to_be_bytes().to_vec())
 }
 
+pub const GENERATED_PASSWORD_LEN: usize = 20;
+
+const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+const DIGITS: &[u8] = b"23456789";
+const SYMBOLS: &[u8] = b"!@#$%^&*-_=+";
+
+fn random_index(len: usize) -> usize {
+    let limit = 256 - (256 % len);
+    loop {
+        let b = random_bytes::<1>()[0] as usize;
+        if b < limit {
+            return b % len;
+        }
+    }
+}
+
+pub fn generate_master_password() -> String {
+    let mut chars: Vec<u8> = vec![
+        UPPER[random_index(UPPER.len())],
+        LOWER[random_index(LOWER.len())],
+        DIGITS[random_index(DIGITS.len())],
+        SYMBOLS[random_index(SYMBOLS.len())],
+    ];
+    let all: [&[u8]; 4] = [UPPER, LOWER, DIGITS, SYMBOLS];
+    while chars.len() < GENERATED_PASSWORD_LEN {
+        let set = all[random_index(all.len())];
+        chars.push(set[random_index(set.len())]);
+    }
+    for i in (1..chars.len()).rev() {
+        let j = random_index(i + 1);
+        chars.swap(i, j);
+    }
+    String::from_utf8(chars).expect("generated password must be ASCII")
+}
+
 pub fn generate_backup_codes() -> Vec<String> {
     (0..BACKUP_CODE_COUNT)
         .map(|_| {

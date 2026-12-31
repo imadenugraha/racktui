@@ -49,7 +49,7 @@ fn paths_layout_and_default_config() {
     let cfg = t.paths.load_config();
     assert_eq!(cfg.auto_lock_secs, 300);
     assert!(cfg.mouse);
-    assert_eq!(cfg.theme, "default");
+    assert_eq!(cfg.theme, "github-dark");
     assert!(cfg.last_local_dir.is_none());
 }
 
@@ -63,13 +63,13 @@ fn config_overrides_and_defaults() {
 
     fs::write(
         t.paths.config(),
-        "auto_lock_secs = 60\nmouse = false\ntheme = \"green\"\n",
+        "auto_lock_secs = 60\nmouse = false\ntheme = \"github-white\"\n",
     )
     .unwrap();
     let cfg = t.paths.load_config();
     assert_eq!(cfg.auto_lock_secs, 60);
     assert!(!cfg.mouse);
-    assert_eq!(cfg.theme, "green");
+    assert_eq!(cfg.theme, "github-white");
     assert!(cfg.last_local_dir.is_none());
 
     fs::write(t.paths.config(), "not valid toml = [").unwrap();

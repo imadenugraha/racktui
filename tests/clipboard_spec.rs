@@ -9,7 +9,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use racktui::app::{App, MainState, Mode, TerminalTab, Unlocked};
 use racktui::clipboard::{
     AUTO_CLEAR_AFTER, ClipboardBackend, ClipboardError, ClipboardEvent, ClipboardService, Clock,
-    CopyToken, Osc52Backend, SystemClock,
+    CopyToken, Osc52Backend, PasteToken, SystemClock,
 };
 use racktui::crypto::create_vault;
 use racktui::model::{Host, SshKeyRecord, VaultData};
@@ -72,8 +72,10 @@ struct FakeBackend {
     available: AtomicBool,
     fail_write: AtomicBool,
     write_gate: Mutex<Option<Arc<Gate>>>,
+    read_gate: Mutex<Option<Arc<Gate>>>,
     clear_gate: Mutex<Option<Arc<Gate>>>,
     writes_started: AtomicUsize,
+    reads_started: AtomicUsize,
     content: Mutex<Option<String>>,
     writes: Mutex<Vec<String>>,
     clears: AtomicUsize,
@@ -85,8 +87,10 @@ impl FakeBackend {
             available: AtomicBool::new(true),
             fail_write: AtomicBool::new(false),
             write_gate: Mutex::new(None),
+            read_gate: Mutex::new(None),
             clear_gate: Mutex::new(None),
             writes_started: AtomicUsize::new(0),
+            reads_started: AtomicUsize::new(0),
             content: Mutex::new(None),
             writes: Mutex::new(Vec::new()),
             clears: AtomicUsize::new(0),
@@ -121,6 +125,12 @@ impl FakeBackend {
         gate
     }
 
+    fn block_reads(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *self.read_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     fn block_clears(&self) -> Arc<Gate> {
         let gate = Gate::new();
         *self.clear_gate.lock().unwrap() = Some(gate.clone());
@@ -129,6 +139,10 @@ impl FakeBackend {
 
     fn wait_write_started(&self) -> bool {
         wait_until(|| self.writes_started.load(Ordering::SeqCst) > 0)
+    }
+
+    fn wait_read_started(&self) -> bool {
+        wait_until(|| self.reads_started.load(Ordering::SeqCst) > 0)
     }
 
     fn content(&self) -> Option<String> {
@@ -153,6 +167,19 @@ impl ClipboardBackend for FakeBackend {
         self.writes.lock().unwrap().push(text.to_owned());
         *self.content.lock().unwrap() = Some(text.to_owned());
         Ok(())
+    }
+
+    fn read(&self) -> Result<String, String> {
+        self.reads_started.fetch_add(1, Ordering::SeqCst);
+        let gate = self.read_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        self.content
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "clipboard empty".to_string())
     }
 
     fn clear(&self) -> Result<(), String> {
@@ -207,6 +234,23 @@ fn wait_for_event(service: &ClipboardService, token: CopyToken) -> ClipboardEven
     }
 }
 
+fn wait_for_paste_event(service: &ClipboardService, token: PasteToken) -> ClipboardEvent {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        while let Some(event) = service.poll_event() {
+            if let ClipboardEvent::Pasted { token: id, .. } = &event
+                && *id == token
+            {
+                return event;
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for paste event for {token:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn copy_succeeds(service: &ClipboardService, text: &str) -> CopyToken {
     let token = service.copy(text);
     match wait_for_event(service, token) {
@@ -231,6 +275,99 @@ fn copy_fails(service: &ClipboardService, text: &str) -> ClipboardError {
 
 fn wait_cleared(backends: &[&FakeBackend], expected: usize) -> bool {
     wait_until(|| backends.iter().all(|b| b.clear_count() >= expected))
+}
+
+#[test]
+fn clipboard_read_returns_first_available_backend_content() {
+    let clock = FakeClock::new();
+    let empty = FakeBackend::available();
+    let filled = FakeBackend::available();
+    *filled.content.lock().unwrap() = Some("pasted-secret".into());
+    let service = make_service(vec![backend(&empty), backend(&filled)], &clock);
+    assert_eq!(service.read().unwrap(), "pasted-secret");
+
+    let none = make_service(vec![backend(&empty)], &clock);
+    assert!(none.read().is_err());
+}
+
+#[test]
+fn pasted_event_debug_redacts_payload() {
+    let clock = FakeClock::new();
+    let fake = FakeBackend::available();
+    *fake.content.lock().unwrap() = Some("pasted-secret-789".into());
+    let service = make_service(vec![backend(&fake)], &clock);
+    let token = service.read_async();
+    match wait_for_paste_event(&service, token) {
+        ClipboardEvent::Pasted { result, .. } => {
+            assert_eq!(result.unwrap(), "pasted-secret-789");
+        }
+        other => panic!("expected pasted event, got {other:?}"),
+    }
+    let event = ClipboardEvent::Pasted {
+        token,
+        result: Ok("pasted-secret-789".into()),
+    };
+    let debug = format!("{event:?}");
+    assert!(debug.contains("redacted"));
+    assert!(!debug.contains("pasted-secret-789"));
+}
+
+#[test]
+fn clipboard_read_async_returns_first_available_backend_content() {
+    let clock = FakeClock::new();
+    let empty = FakeBackend::available();
+    let filled = FakeBackend::available();
+    *filled.content.lock().unwrap() = Some("pasted-secret".into());
+    let service = make_service(vec![backend(&empty), backend(&filled)], &clock);
+    let token = service.read_async();
+    match wait_for_paste_event(&service, token) {
+        ClipboardEvent::Pasted { token: id, result } => {
+            assert_eq!(id, token);
+            assert_eq!(result.unwrap(), "pasted-secret");
+        }
+        other => panic!("expected paste result, got {other:?}"),
+    }
+
+    let none = make_service(vec![backend(&empty)], &clock);
+    let token = none.read_async();
+    match wait_for_paste_event(&none, token) {
+        ClipboardEvent::Pasted { token: id, result } => {
+            assert_eq!(id, token);
+            assert!(result.is_err());
+        }
+        other => panic!("expected paste failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn clipboard_read_async_does_not_block_caller_and_flush_waits() {
+    let clock = FakeClock::new();
+    let backend_a = FakeBackend::available();
+    *backend_a.content.lock().unwrap() = Some("pasted-secret".into());
+    let gate = backend_a.block_reads();
+    let service = ClipboardService::new(vec![backend(&backend_a)], Box::new(clock.clone()))
+        .with_timeout(Duration::from_millis(500));
+
+    let started = Instant::now();
+    let token = service.read_async();
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(backend_a.wait_read_started());
+
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        gate.release();
+    });
+    service.flush();
+    release.join().unwrap();
+
+    let event = service.poll_event().expect("pasted event after flush");
+    match event {
+        ClipboardEvent::Pasted { token: id, result } => {
+            assert_eq!(id, token);
+            assert_eq!(result.unwrap(), "pasted-secret");
+        }
+        other => panic!("expected paste result, got {other:?}"),
+    }
 }
 
 #[test]

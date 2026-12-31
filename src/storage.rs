@@ -28,7 +28,7 @@ fn default_mouse() -> bool {
     true
 }
 fn default_theme() -> String {
-    "default".into()
+    "github-dark".into()
 }
 
 impl Default for Config {
@@ -114,7 +114,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn parse_config_template() -> &'static str {
-    "auto_lock_secs = 300\nmouse = true\ntheme = \"default\"\n"
+    "auto_lock_secs = 300\nmouse = true\ntheme = \"github-dark\"\n"
 }
 
 /// Prevent two Racktui processes from writing the same vault.

@@ -86,8 +86,8 @@ Semua copy dari Racktui melewati satu layanan clipboard non-blocking yang mencob
 
 ## Out of Scope
 
-- Clipboard history, clipboard managers, or reading clipboard content back into Racktui.
-- Copying arbitrary terminal buffer text, backup codes, or other new UI copy commands not already present (unless covered by existing Host/Key copy actions).
+- Clipboard history, clipboard managers, or reading clipboard content back into Racktui (Master Password paste is covered by [0013-master-password-entry.md](0013-master-password-entry.md)).
+- Copying arbitrary terminal buffer text or other new UI copy commands not already present (unless covered by existing Host/Key copy actions); Backup Code copying is covered by [0009-terminal-workspace-and-codes.md](0009-terminal-workspace-and-codes.md).
 - Guaranteed clearing after process crash, `kill -9`, terminal crash, or app closed before a pending clear runs; OS clipboards cannot be cleared by a dead process.
 - Syncing clipboard across devices, SSH remote clipboard forwarding, or image/binary clipboard content.
 - Adding mandatory Wayland/X11 clipboard tool dependencies to the package or changing Debian packaging metadata.

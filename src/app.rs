@@ -15,8 +15,12 @@ use russh::keys::{Algorithm, PrivateKey};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
-use crate::clipboard::{ClipboardEvent, ClipboardService, CopyToken};
-use crate::crypto::{Envelope, MIN_PASSWORD_LEN, VaultKey, create_export, create_vault};
+use crate::clipboard::{
+    ClipboardEvent, ClipboardReadError, ClipboardService, CopyToken, PasteToken,
+};
+use crate::crypto::{
+    Envelope, MIN_PASSWORD_LEN, VaultKey, create_export, create_vault, generate_master_password,
+};
 use crate::domain::{parse_port, parse_tags, trust_known_host, validate_tunnel};
 use crate::forms::*;
 use crate::model::*;
@@ -36,35 +40,65 @@ pub struct Unlocked {
 pub struct CodesUi {
     pub codes: Vec<String>,
     pub next: Unlocked,
+    pub selected: usize,
+    pub feedback: Option<(String, bool)>,
+}
+
+impl CodesUi {
+    pub fn new(codes: Vec<String>, next: Unlocked) -> Self {
+        Self {
+            codes,
+            next,
+            selected: 0,
+            feedback: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CodesOverlay {
+    pub codes: Vec<String>,
+    pub selected: usize,
+    pub feedback: Option<(String, bool)>,
+}
+
+impl CodesOverlay {
+    pub fn new(codes: Vec<String>) -> Self {
+        Self {
+            codes,
+            selected: 0,
+            feedback: None,
+        }
+    }
 }
 
 pub enum LockUi {
     Password {
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     SetupEnter {
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     SetupConfirm {
         first: String,
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     BackupEnter {
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     BackupNew {
         data: VaultData,
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     BackupConfirm {
         data: VaultData,
         first: String,
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     ImportPath {
@@ -78,38 +112,122 @@ pub enum LockUi {
     },
     ImportNew {
         data: VaultData,
-        kb: KbState,
+        secret: SecretInput,
         error: Option<String>,
     },
     ImportConfirm {
         data: VaultData,
         first: String,
-        kb: KbState,
+        secret: SecretInput,
+        error: Option<String>,
+    },
+    ImportReplace {
+        data: VaultData,
+        password: String,
+        backup: Option<PathBuf>,
         error: Option<String>,
     },
 }
 
 impl LockUi {
-    fn kb_mut(&mut self) -> Option<&mut KbState> {
+    fn secret_mut(&mut self) -> Option<&mut SecretInput> {
         match self {
-            LockUi::Password { kb, .. }
-            | LockUi::SetupEnter { kb, .. }
-            | LockUi::SetupConfirm { kb, .. }
-            | LockUi::BackupEnter { kb, .. }
-            | LockUi::BackupNew { kb, .. }
-            | LockUi::BackupConfirm { kb, .. }
-            | LockUi::ImportNew { kb, .. }
-            | LockUi::ImportConfirm { kb, .. } => Some(kb),
+            LockUi::Password { secret, .. }
+            | LockUi::SetupEnter { secret, .. }
+            | LockUi::SetupConfirm { secret, .. }
+            | LockUi::BackupEnter { secret, .. }
+            | LockUi::BackupNew { secret, .. }
+            | LockUi::BackupConfirm { secret, .. }
+            | LockUi::ImportNew { secret, .. }
+            | LockUi::ImportConfirm { secret, .. } => Some(secret),
             _ => None,
         }
     }
 
-    pub fn uses_keyboard(&self) -> bool {
-        !matches!(
+    fn secret(&self) -> Option<&SecretInput> {
+        match self {
+            LockUi::Password { secret, .. }
+            | LockUi::SetupEnter { secret, .. }
+            | LockUi::SetupConfirm { secret, .. }
+            | LockUi::BackupEnter { secret, .. }
+            | LockUi::BackupNew { secret, .. }
+            | LockUi::BackupConfirm { secret, .. }
+            | LockUi::ImportNew { secret, .. }
+            | LockUi::ImportConfirm { secret, .. } => Some(secret),
+            _ => None,
+        }
+    }
+
+    fn can_generate(&self) -> bool {
+        matches!(
             self,
-            LockUi::ImportPath { .. } | LockUi::ImportPassphrase { .. }
+            LockUi::SetupEnter { .. } | LockUi::BackupNew { .. } | LockUi::ImportNew { .. }
         )
     }
+
+    fn clear_error(&mut self) {
+        let (LockUi::Password { error, .. }
+        | LockUi::SetupEnter { error, .. }
+        | LockUi::SetupConfirm { error, .. }
+        | LockUi::BackupEnter { error, .. }
+        | LockUi::BackupNew { error, .. }
+        | LockUi::BackupConfirm { error, .. }
+        | LockUi::ImportPath { error, .. }
+        | LockUi::ImportPassphrase { error, .. }
+        | LockUi::ImportNew { error, .. }
+        | LockUi::ImportConfirm { error, .. }
+        | LockUi::ImportReplace { error, .. }) = self;
+        *error = None;
+    }
+
+    fn set_error(&mut self, message: String) {
+        let (LockUi::Password { error, .. }
+        | LockUi::SetupEnter { error, .. }
+        | LockUi::SetupConfirm { error, .. }
+        | LockUi::BackupEnter { error, .. }
+        | LockUi::BackupNew { error, .. }
+        | LockUi::BackupConfirm { error, .. }
+        | LockUi::ImportPath { error, .. }
+        | LockUi::ImportPassphrase { error, .. }
+        | LockUi::ImportNew { error, .. }
+        | LockUi::ImportConfirm { error, .. }
+        | LockUi::ImportReplace { error, .. }) = self;
+        *error = Some(message);
+    }
+}
+
+enum SecretAction {
+    Generate,
+    Paste,
+    Copy,
+}
+
+fn move_code_selection(codes: &[String], selected: &mut usize, delta: i32) {
+    if codes.is_empty() {
+        *selected = 0;
+        return;
+    }
+    let len = codes.len() as i32;
+    *selected = ((*selected as i32 + delta).rem_euclid(len)) as usize;
+}
+
+fn confirm_secret(first: &str, generated: bool) -> SecretInput {
+    if generated {
+        SecretInput::generated(first.to_string())
+    } else {
+        SecretInput::default()
+    }
+}
+
+fn export_passphrase_form(path: PathBuf) -> FormState {
+    FormState::new(
+        "Export passphrase (cannot be recovered)",
+        FormPurpose::ExportPassphrase(path),
+        vec![
+            FormField::masked("passphrase (min 12)", ""),
+            FormField::masked("confirm passphrase", ""),
+        ],
+    )
 }
 
 pub enum Mode {
@@ -124,6 +242,7 @@ pub struct HostKeyModal {
     pub port: u16,
     pub key_type: String,
     pub fingerprint: String,
+    pub trusted_fingerprint: Option<String>,
     pub mismatch: bool,
     pub reply: Option<oneshot::Sender<bool>>,
 }
@@ -135,7 +254,7 @@ pub enum Overlay {
     HostKey(HostKeyModal),
     Conflict(ConflictModal),
     ChangePassword(ChangePwFlow),
-    ShowCodes(Vec<String>),
+    ShowCodes(CodesOverlay),
     Help,
 }
 
@@ -148,7 +267,7 @@ pub enum PwStep {
 
 pub struct ChangePwFlow {
     pub step: PwStep,
-    pub kb: KbState,
+    pub secret: SecretInput,
     pub first_new: String,
     pub error: Option<String>,
 }
@@ -171,6 +290,7 @@ pub struct ActiveTransfer {
 }
 
 pub struct TransferState {
+    pub session_id: u64,
     pub host_id: Option<String>,
     pub host_label: String,
     pub handle: Option<Arc<Handle<SshHandler>>>,
@@ -198,6 +318,7 @@ impl TransferState {
             .unwrap_or(home);
         let local_entries = sftp::list_local(&local_dir).unwrap_or_default();
         Self {
+            session_id: 0,
             host_id: None,
             host_label: String::new(),
             handle: None,
@@ -218,6 +339,21 @@ impl TransferState {
         if self.local_sel >= self.local_entries.len() {
             self.local_sel = self.local_entries.len().saturating_sub(1);
         }
+    }
+
+    fn transfer_reset(&mut self) -> Option<Arc<Handle<SshHandler>>> {
+        self.session_id = self.session_id.wrapping_add(1);
+        if let Some(active) = self.active.take() {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        self.connecting = false;
+        self.host_id = None;
+        self.host_label.clear();
+        self.remote_path = ".".into();
+        self.remote_entries.clear();
+        self.remote_sel = 0;
+        self.focus_local = true;
+        self.handle.take()
     }
 }
 
@@ -407,11 +543,49 @@ impl MainState {
         }
         self.transfer.handle = None;
     }
+
+    pub fn disconnect_sftp(&mut self) -> bool {
+        let had_session = self.transfer.handle.is_some()
+            || self.transfer.connecting
+            || self.transfer.host_id.is_some();
+        if !had_session {
+            self.set_error("not connected to a host");
+            return false;
+        }
+        let cancelled = self.transfer.active.is_some();
+        let old_handle = self.transfer.transfer_reset();
+        if let Some(handle) = old_handle {
+            sftp::spawn_disconnect(handle);
+        }
+        self.pending_transfer = None;
+        if cancelled {
+            self.set_status("SFTP disconnected; transfer cancelled");
+        } else {
+            self.set_status("SFTP disconnected");
+        }
+        true
+    }
+}
+
+enum CopyTarget {
+    Main(&'static str),
+    Secret,
+    CodesCode(usize),
+    CodesAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteTarget {
+    LockSecret,
+    LockImportPath,
+    LockImportPassphrase,
+    ChangePassword,
+    FormField,
 }
 
 struct PendingCopy {
     token: CopyToken,
-    success_status: &'static str,
+    target: CopyTarget,
 }
 
 pub struct App {
@@ -423,6 +597,7 @@ pub struct App {
     pub click_zones: Vec<(Rect, ClickAction)>,
     clipboard: ClipboardService,
     pending_copy: Option<PendingCopy>,
+    pub pending_paste: VecDeque<(PasteToken, PasteTarget)>,
 }
 
 impl App {
@@ -439,12 +614,12 @@ impl App {
         let has_vault = paths.vault().exists();
         let mode = if has_vault {
             Mode::Lock(LockUi::Password {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: None,
             })
         } else {
             Mode::Lock(LockUi::SetupEnter {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: None,
             })
         };
@@ -457,6 +632,7 @@ impl App {
             click_zones: Vec::new(),
             clipboard,
             pending_copy: None,
+            pending_paste: VecDeque::new(),
         }
     }
 
@@ -488,6 +664,7 @@ impl App {
         let main = MainState::new(unlocked, &self.config);
         self.mode = Mode::Main(main);
         self.pending_copy = None;
+        self.pending_paste.clear();
     }
 
     pub fn shutdown(&mut self) {
@@ -496,12 +673,14 @@ impl App {
         }
         self.clipboard.clear();
         self.pending_copy = None;
+        self.pending_paste.clear();
         self.clipboard.flush();
     }
 
     fn request_quit(&mut self) {
         self.clipboard.clear();
         self.pending_copy = None;
+        self.pending_paste.clear();
         self.should_quit = true;
     }
 
@@ -511,24 +690,26 @@ impl App {
         }
         self.clipboard.clear();
         self.pending_copy = None;
+        self.pending_paste.clear();
         let lock = match self.load_envelope() {
             Ok(_) => LockUi::Password {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: None,
             },
             Err(e) => LockUi::Password {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: Some(format!("cannot read vault: {e:#}")),
             },
         };
         self.mode = Mode::Lock(lock);
     }
 
-    pub fn submit_kb_lock(&mut self) {
+    pub fn submit_lock(&mut self) {
+        self.pending_paste.clear();
         let mode = std::mem::replace(
             &mut self.mode,
             Mode::Lock(LockUi::Password {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: None,
             }),
         );
@@ -540,10 +721,10 @@ impl App {
 
     fn handle_lock_submit(&mut self, lock: LockUi) {
         match lock {
-            LockUi::Password { kb, .. } => {
+            LockUi::Password { secret, .. } => {
                 let result = self
                     .load_envelope()
-                    .and_then(|env| env.unlock_password(&kb.input).map(|(k, d)| (env, k, d)));
+                    .and_then(|env| env.unlock_password(&secret.text).map(|(k, d)| (env, k, d)));
                 match result {
                     Ok((envelope, key, data)) => {
                         self.enter_main(Unlocked {
@@ -555,47 +736,48 @@ impl App {
                     }
                     Err(e) => {
                         self.mode = Mode::Lock(LockUi::Password {
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: Some(format!("{e:#}")),
                         });
                     }
                 }
             }
-            LockUi::SetupEnter { kb, .. } => {
-                if kb.input.chars().count() < MIN_PASSWORD_LEN {
+            LockUi::SetupEnter { secret, .. } => {
+                if secret.text.chars().count() < MIN_PASSWORD_LEN {
                     self.mode = Mode::Lock(LockUi::SetupEnter {
-                        kb,
+                        secret,
                         error: Some(format!(
                             "master password must be at least {MIN_PASSWORD_LEN} characters"
                         )),
                     });
                 } else {
-                    let first = kb.input;
+                    let first = secret.text;
+                    let confirm = confirm_secret(&first, secret.generated);
                     self.mode = Mode::Lock(LockUi::SetupConfirm {
                         first,
-                        kb: KbState::default(),
+                        secret: confirm,
                         error: None,
                     });
                 }
             }
-            LockUi::SetupConfirm { first, kb, .. } => {
-                if kb.input != first {
+            LockUi::SetupConfirm { first, secret, .. } => {
+                if secret.text != first {
                     self.mode = Mode::Lock(LockUi::SetupConfirm {
                         first,
-                        kb: KbState::default(),
+                        secret: SecretInput::default(),
                         error: Some("passwords do not match".into()),
                     });
                     return;
                 }
                 let data = VaultData::default();
-                match create_vault(&data, &kb.input) {
+                match create_vault(&data, &secret.text) {
                     Ok((env, key, codes)) => {
                         let bytes = match env.to_bytes() {
                             Ok(b) => b,
                             Err(e) => {
                                 self.mode = Mode::Lock(LockUi::SetupConfirm {
                                     first,
-                                    kb: KbState::default(),
+                                    secret: SecretInput::default(),
                                     error: Some(format!("{e:#}")),
                                 });
                                 return;
@@ -604,82 +786,86 @@ impl App {
                         if let Err(e) = storage::write_private(&self.paths.vault(), &bytes) {
                             self.mode = Mode::Lock(LockUi::SetupConfirm {
                                 first,
-                                kb: KbState::default(),
+                                secret: SecretInput::default(),
                                 error: Some(format!("save vault failed: {e:#}")),
                             });
                             return;
                         }
-                        self.mode = Mode::ShowCodes(CodesUi {
+                        self.mode = Mode::ShowCodes(CodesUi::new(
                             codes,
-                            next: Unlocked {
+                            Unlocked {
                                 envelope: env,
                                 key,
                                 data,
                                 status: Some("vault created".into()),
                             },
-                        });
+                        ));
                     }
                     Err(e) => {
                         self.mode = Mode::Lock(LockUi::SetupConfirm {
                             first,
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: Some(format!("{e:#}")),
                         });
                     }
                 }
             }
-            LockUi::BackupEnter { kb, .. } => {
+            LockUi::BackupEnter { secret, .. } => {
                 let result = self
                     .load_envelope()
-                    .and_then(|env| env.unlock_backup_code(&kb.input));
+                    .and_then(|env| env.unlock_backup_code(&secret.text));
                 match result {
                     Ok((_old_key, data, _idx)) => {
                         self.mode = Mode::Lock(LockUi::BackupNew {
                             data,
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: None,
                         });
                     }
                     Err(e) => {
                         self.mode = Mode::Lock(LockUi::BackupEnter {
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: Some(format!("{e:#}")),
                         });
                     }
                 }
             }
-            LockUi::BackupNew { data, kb, .. } => {
-                if kb.input.chars().count() < MIN_PASSWORD_LEN {
+            LockUi::BackupNew { data, secret, .. } => {
+                if secret.text.chars().count() < MIN_PASSWORD_LEN {
                     self.mode = Mode::Lock(LockUi::BackupNew {
                         data,
-                        kb,
+                        secret,
                         error: Some(format!(
                             "master password must be at least {MIN_PASSWORD_LEN} characters"
                         )),
                     });
                 } else {
-                    let first = kb.input;
+                    let first = secret.text;
+                    let confirm = confirm_secret(&first, secret.generated);
                     self.mode = Mode::Lock(LockUi::BackupConfirm {
                         data,
                         first,
-                        kb: KbState::default(),
+                        secret: confirm,
                         error: None,
                     });
                 }
             }
             LockUi::BackupConfirm {
-                data, first, kb, ..
+                data,
+                first,
+                secret,
+                ..
             } => {
-                if kb.input != first {
+                if secret.text != first {
                     self.mode = Mode::Lock(LockUi::BackupConfirm {
                         data,
                         first,
-                        kb: KbState::default(),
+                        secret: SecretInput::default(),
                         error: Some("passwords do not match".into()),
                     });
                     return;
                 }
-                match create_vault(&data, &kb.input) {
+                match create_vault(&data, &secret.text) {
                     Ok((env, key, codes)) => {
                         if let Err(e) = env
                             .to_bytes()
@@ -688,14 +874,14 @@ impl App {
                             self.mode = Mode::Lock(LockUi::BackupConfirm {
                                 data,
                                 first,
-                                kb: KbState::default(),
+                                secret: SecretInput::default(),
                                 error: Some(format!("save vault failed: {e:#}")),
                             });
                             return;
                         }
-                        self.mode = Mode::ShowCodes(CodesUi {
+                        self.mode = Mode::ShowCodes(CodesUi::new(
                             codes,
-                            next: Unlocked {
+                            Unlocked {
                                 envelope: env,
                                 key,
                                 data,
@@ -703,13 +889,13 @@ impl App {
                                     "backup code used; master password and codes rotated".into(),
                                 ),
                             },
-                        });
+                        ));
                     }
                     Err(e) => {
                         self.mode = Mode::Lock(LockUi::BackupConfirm {
                             data,
                             first,
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: Some(format!("{e:#}")),
                         });
                     }
@@ -757,7 +943,7 @@ impl App {
                     Ok(data) => {
                         self.mode = Mode::Lock(LockUi::ImportNew {
                             data,
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: None,
                         });
                     }
@@ -770,78 +956,105 @@ impl App {
                     }
                 }
             }
-            LockUi::ImportNew { data, kb, .. } => {
-                if kb.input.chars().count() < MIN_PASSWORD_LEN {
+            LockUi::ImportNew { data, secret, .. } => {
+                if secret.text.chars().count() < MIN_PASSWORD_LEN {
                     self.mode = Mode::Lock(LockUi::ImportNew {
                         data,
-                        kb,
+                        secret,
                         error: Some(format!(
                             "master password must be at least {MIN_PASSWORD_LEN} characters"
                         )),
                     });
                 } else {
-                    let first = kb.input;
+                    let first = secret.text;
+                    let confirm = confirm_secret(&first, secret.generated);
                     self.mode = Mode::Lock(LockUi::ImportConfirm {
                         data,
                         first,
-                        kb: KbState::default(),
+                        secret: confirm,
                         error: None,
                     });
                 }
             }
             LockUi::ImportConfirm {
-                data, first, kb, ..
+                data,
+                first,
+                secret,
+                ..
             } => {
-                if kb.input != first {
+                if secret.text != first {
                     self.mode = Mode::Lock(LockUi::ImportConfirm {
                         data,
                         first,
-                        kb: KbState::default(),
+                        secret: SecretInput::default(),
                         error: Some("passwords do not match".into()),
                     });
                     return;
                 }
-                match create_vault(&data, &kb.input) {
-                    Ok((env, key, codes)) => {
-                        let backup = self.paths.backup_vault().ok().flatten();
-                        let write = env
-                            .to_bytes()
-                            .and_then(|b| Ok(storage::write_private(&self.paths.vault(), &b)?));
-                        if let Err(e) = write {
-                            self.mode = Mode::Lock(LockUi::ImportConfirm {
-                                data,
-                                first,
-                                kb: KbState::default(),
-                                error: Some(format!("save vault failed: {e:#}")),
-                            });
-                            return;
-                        }
-                        let status = match backup {
-                            Some(p) => {
-                                format!("vault imported; old vault backed up to {}", p.display())
-                            }
-                            None => "vault imported".into(),
-                        };
-                        self.mode = Mode::ShowCodes(CodesUi {
-                            codes,
-                            next: Unlocked {
-                                envelope: env,
-                                key,
-                                data,
-                                status: Some(status),
-                            },
-                        });
-                    }
+                let backup = match self.paths.backup_vault() {
+                    Ok(backup) => backup,
                     Err(e) => {
                         self.mode = Mode::Lock(LockUi::ImportConfirm {
                             data,
                             first,
-                            kb: KbState::default(),
-                            error: Some(format!("{e:#}")),
+                            secret: SecretInput::default(),
+                            error: Some(format!("backup failed; import aborted: {e:#}")),
                         });
+                        return;
                     }
-                }
+                };
+                self.mode = Mode::Lock(LockUi::ImportReplace {
+                    data,
+                    password: first,
+                    backup,
+                    error: None,
+                });
             }
+            LockUi::ImportReplace {
+                data,
+                password,
+                backup,
+                ..
+            } => match create_vault(&data, &password) {
+                Ok((env, key, codes)) => {
+                    let write = env
+                        .to_bytes()
+                        .and_then(|b| Ok(storage::write_private(&self.paths.vault(), &b)?));
+                    if let Err(e) = write {
+                        self.mode = Mode::Lock(LockUi::ImportReplace {
+                            data,
+                            password,
+                            backup,
+                            error: Some(format!("save vault failed: {e:#}")),
+                        });
+                        return;
+                    }
+                    let status = match backup {
+                        Some(p) => format!(
+                            "vault imported; old Vault backed up to {} (copy it back to rollback)",
+                            p.display()
+                        ),
+                        None => "vault imported".into(),
+                    };
+                    self.mode = Mode::ShowCodes(CodesUi::new(
+                        codes,
+                        Unlocked {
+                            envelope: env,
+                            key,
+                            data,
+                            status: Some(status),
+                        },
+                    ));
+                }
+                Err(e) => {
+                    self.mode = Mode::Lock(LockUi::ImportReplace {
+                        data,
+                        password,
+                        backup,
+                        error: Some(format!("{e:#}")),
+                    });
+                }
+            },
         }
     }
 
@@ -854,6 +1067,7 @@ impl App {
                 self.handle_key(key);
             }
             crossterm::event::Event::Mouse(mouse) => self.handle_mouse(mouse),
+            crossterm::event::Event::Paste(text) => self.handle_paste(&text),
             _ => {}
         }
     }
@@ -878,11 +1092,7 @@ impl App {
                 self.handle_lock_key(key);
                 return;
             }
-            Mode::ShowCodes(_) => {
-                if key.code == KeyCode::Enter {
-                    self.dismiss_codes();
-                }
-            }
+            Mode::ShowCodes(_) => self.handle_show_codes_key(key),
             Mode::Main(_) => self.handle_main_key(key),
         }
     }
@@ -890,12 +1100,23 @@ impl App {
     fn handle_lock_key(&mut self, key: KeyEvent) {
         let mut submit = false;
         let mut replace: Option<LockUi> = None;
+        let mut secret_action: Option<SecretAction> = None;
+        let mut quit = false;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && key.code == KeyCode::Char('q') {
+            self.request_quit();
+            return;
+        }
         if let Mode::Lock(lock) = &mut self.mode {
             match lock {
                 LockUi::ImportPath { input, error } => match key.code {
+                    KeyCode::Char('v' | 'V') if ctrl => {
+                        secret_action = Some(SecretAction::Paste);
+                    }
                     KeyCode::Esc => {
                         replace = Some(LockUi::Password {
-                            kb: KbState::default(),
+                            secret: SecretInput::default(),
                             error: None,
                         });
                     }
@@ -904,9 +1125,7 @@ impl App {
                         input.pop();
                     }
                     KeyCode::Char(c) => {
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT)
-                        {
+                        if !ctrl && !alt {
                             input.push(c);
                             *error = None;
                         }
@@ -914,6 +1133,9 @@ impl App {
                     _ => {}
                 },
                 LockUi::ImportPassphrase { input, error, .. } => match key.code {
+                    KeyCode::Char('v' | 'V') if ctrl => {
+                        secret_action = Some(SecretAction::Paste);
+                    }
                     KeyCode::Esc => {
                         replace = Some(LockUi::ImportPath {
                             input: String::new(),
@@ -925,25 +1147,312 @@ impl App {
                         input.pop();
                     }
                     KeyCode::Char(c) => {
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT)
-                        {
+                        if !ctrl && !alt {
                             input.push(c);
                             *error = None;
                         }
                     }
                     _ => {}
                 },
+                LockUi::ImportReplace { .. } => match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => submit = true,
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        replace = Some(LockUi::Password {
+                            secret: SecretInput::default(),
+                            error: None,
+                        });
+                    }
+                    _ => {}
+                },
                 other => {
-                    // Mouse-only master password / backup code entry; physical typing rejected.
-                    if other.uses_keyboard() {}
+                    if ctrl && key.code == KeyCode::Char('q') {
+                        quit = true;
+                    } else if ctrl && matches!(key.code, KeyCode::Char('v') | KeyCode::Char('V')) {
+                        secret_action = Some(SecretAction::Paste);
+                    } else if ctrl && key.code == KeyCode::Char('g') {
+                        if other.can_generate() {
+                            secret_action = Some(SecretAction::Generate);
+                        }
+                    } else if ctrl && key.code == KeyCode::Char('y') {
+                        if other.secret().is_some_and(|secret| !secret.text.is_empty()) {
+                            secret_action = Some(SecretAction::Copy);
+                        }
+                    } else if ctrl && key.code == KeyCode::Char('b') {
+                        if matches!(other, LockUi::Password { .. }) {
+                            replace = Some(LockUi::BackupEnter {
+                                secret: SecretInput::default(),
+                                error: None,
+                            });
+                        }
+                    } else if ctrl && key.code == KeyCode::Char('i') {
+                        if matches!(other, LockUi::Password { .. }) {
+                            replace = Some(LockUi::ImportPath {
+                                input: String::new(),
+                                error: None,
+                            });
+                        }
+                    } else {
+                        if let Some(secret) = other.secret_mut() {
+                            match key.code {
+                                KeyCode::Enter => submit = true,
+                                KeyCode::Backspace => {
+                                    secret.backspace();
+                                    other.clear_error();
+                                }
+                                KeyCode::Char(c) if !ctrl && !alt => {
+                                    secret.push_char(c);
+                                    other.clear_error();
+                                }
+                                _ => {}
+                            }
+                        }
+                        if key.code == KeyCode::Esc
+                            && matches!(
+                                other,
+                                LockUi::BackupEnter { .. }
+                                    | LockUi::BackupNew { .. }
+                                    | LockUi::BackupConfirm { .. }
+                                    | LockUi::ImportNew { .. }
+                                    | LockUi::ImportConfirm { .. }
+                            )
+                        {
+                            replace = Some(LockUi::Password {
+                                secret: SecretInput::default(),
+                                error: None,
+                            });
+                        }
+                    }
                 }
             }
         }
-        if let Some(next) = replace {
+        if quit {
+            self.request_quit();
+        } else if let Some(action) = secret_action {
+            self.handle_secret_action(action);
+        } else if let Some(next) = replace {
+            self.pending_paste.clear();
             self.mode = Mode::Lock(next);
         } else if submit {
-            self.submit_kb_lock();
+            self.submit_lock();
+        }
+    }
+
+    fn paste_target(&self) -> Option<PasteTarget> {
+        match &self.mode {
+            Mode::Lock(lock) => match lock {
+                LockUi::ImportPath { .. } => Some(PasteTarget::LockImportPath),
+                LockUi::ImportPassphrase { .. } => Some(PasteTarget::LockImportPassphrase),
+                _ if lock.secret().is_some() => Some(PasteTarget::LockSecret),
+                _ => None,
+            },
+            Mode::Main(main) => match &main.overlay {
+                Overlay::ChangePassword(_) => Some(PasteTarget::ChangePassword),
+                Overlay::Form(form)
+                    if matches!(
+                        form.fields.get(form.focus).map(|f| &f.kind),
+                        Some(FieldKind::Text | FieldKind::Masked)
+                    ) =>
+                {
+                    Some(PasteTarget::FormField)
+                }
+                _ => None,
+            },
+            Mode::ShowCodes(_) => None,
+        }
+    }
+
+    fn request_clipboard_paste(&mut self, target: PasteTarget) {
+        let token = self.clipboard.read_async();
+        self.pending_paste.push_back((token, target));
+    }
+
+    fn paste_into_form(&mut self) {
+        if self.paste_target() == Some(PasteTarget::FormField) {
+            self.request_clipboard_paste(PasteTarget::FormField);
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) {
+        let to_terminal = matches!(
+            &self.mode,
+            Mode::Main(main) if matches!(main.overlay, Overlay::None) && main.terminal_focus
+        );
+        if to_terminal {
+            if let Mode::Main(main) = &mut self.mode
+                && let Some(idx) = main.active_tab
+                && let Some(tab) = main.tabs.get_mut(idx)
+            {
+                tab.parser.screen_mut().set_scrollback(0);
+            }
+            self.send_terminal_data(text.as_bytes().to_vec());
+            return;
+        }
+        let text = text.trim_end_matches(['\r', '\n']);
+        match &mut self.mode {
+            Mode::Lock(lock) => match lock {
+                LockUi::ImportPath { input, error } => {
+                    input.push_str(text);
+                    *error = None;
+                }
+                LockUi::ImportPassphrase { input, error, .. } => {
+                    input.push_str(text);
+                    *error = None;
+                }
+                _ => {
+                    if let Some(secret) = lock.secret_mut() {
+                        secret.paste(text);
+                    }
+                    lock.clear_error();
+                }
+            },
+            Mode::Main(main) => match &mut main.overlay {
+                Overlay::ChangePassword(flow) => {
+                    flow.secret.paste(text);
+                    flow.error = None;
+                }
+                Overlay::Form(form) => {
+                    if let Some(f) = form.fields.get_mut(form.focus)
+                        && matches!(f.kind, FieldKind::Text | FieldKind::Masked)
+                    {
+                        f.value.push_str(text);
+                        form.error = None;
+                    }
+                }
+                _ => {}
+            },
+            Mode::ShowCodes(_) => {}
+        }
+    }
+
+    fn apply_paste(&mut self, target: PasteTarget, result: Result<String, ClipboardReadError>) {
+        match result {
+            Ok(raw) => {
+                let text = raw.trim_end_matches(['\r', '\n']);
+                match target {
+                    PasteTarget::LockSecret => {
+                        if let Mode::Lock(lock) = &mut self.mode
+                            && let Some(secret) = lock.secret_mut()
+                        {
+                            secret.paste(text);
+                            lock.clear_error();
+                        }
+                    }
+                    PasteTarget::LockImportPath => {
+                        if let Mode::Lock(LockUi::ImportPath { input, error }) = &mut self.mode {
+                            input.push_str(text);
+                            *error = None;
+                        }
+                    }
+                    PasteTarget::LockImportPassphrase => {
+                        if let Mode::Lock(LockUi::ImportPassphrase { input, error, .. }) =
+                            &mut self.mode
+                        {
+                            input.push_str(text);
+                            *error = None;
+                        }
+                    }
+                    PasteTarget::ChangePassword => {
+                        if let Mode::Main(main) = &mut self.mode
+                            && let Overlay::ChangePassword(flow) = &mut main.overlay
+                        {
+                            flow.secret.paste(text);
+                            flow.error = None;
+                        }
+                    }
+                    PasteTarget::FormField => {
+                        if let Mode::Main(main) = &mut self.mode
+                            && let Overlay::Form(form) = &mut main.overlay
+                            && let Some(f) = form.fields.get_mut(form.focus)
+                            && matches!(f.kind, FieldKind::Text | FieldKind::Masked)
+                        {
+                            f.value.push_str(text);
+                            form.error = None;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                let message = e.to_string();
+                match target {
+                    PasteTarget::LockSecret => {
+                        if let Mode::Lock(lock) = &mut self.mode
+                            && lock.secret().is_some()
+                        {
+                            lock.set_error(message);
+                        }
+                    }
+                    PasteTarget::LockImportPath => {
+                        if let Mode::Lock(LockUi::ImportPath { error, .. }) = &mut self.mode {
+                            *error = Some(message);
+                        }
+                    }
+                    PasteTarget::LockImportPassphrase => {
+                        if let Mode::Lock(LockUi::ImportPassphrase { error, .. }) = &mut self.mode {
+                            *error = Some(message);
+                        }
+                    }
+                    PasteTarget::ChangePassword => {
+                        if let Mode::Main(main) = &mut self.mode
+                            && let Overlay::ChangePassword(flow) = &mut main.overlay
+                        {
+                            flow.error = Some(message);
+                        }
+                    }
+                    PasteTarget::FormField => {
+                        if let Mode::Main(main) = &mut self.mode
+                            && let Overlay::Form(form) = &mut main.overlay
+                        {
+                            form.error = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_secret_action(&mut self, action: SecretAction) {
+        match action {
+            SecretAction::Generate => match &mut self.mode {
+                Mode::Lock(lock) => {
+                    if lock.can_generate() {
+                        if let Some(secret) = lock.secret_mut() {
+                            *secret = SecretInput::generated(generate_master_password());
+                        }
+                        lock.clear_error();
+                    }
+                }
+                Mode::Main(main) => {
+                    if let Overlay::ChangePassword(flow) = &mut main.overlay
+                        && flow.step == PwStep::New
+                    {
+                        flow.secret = SecretInput::generated(generate_master_password());
+                        flow.error = None;
+                    }
+                }
+                Mode::ShowCodes(_) => {}
+            },
+            SecretAction::Paste => {
+                if let Some(target) = self.paste_target() {
+                    self.request_clipboard_paste(target);
+                }
+            }
+            SecretAction::Copy => {
+                let text = match &self.mode {
+                    Mode::Lock(lock) => lock.secret().map(|secret| secret.text.clone()),
+                    Mode::Main(main) => match &main.overlay {
+                        Overlay::ChangePassword(flow) => Some(flow.secret.text.clone()),
+                        _ => None,
+                    },
+                    Mode::ShowCodes(_) => None,
+                };
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    let token = self.clipboard.copy(&text);
+                    self.pending_copy = Some(PendingCopy {
+                        token,
+                        target: CopyTarget::Secret,
+                    });
+                }
+            }
         }
     }
 
@@ -951,7 +1460,7 @@ impl App {
         let mode = std::mem::replace(
             &mut self.mode,
             Mode::Lock(LockUi::Password {
-                kb: KbState::default(),
+                secret: SecretInput::default(),
                 error: None,
             }),
         );
@@ -960,6 +1469,104 @@ impl App {
         } else {
             self.mode = mode;
         }
+    }
+
+    fn handle_show_codes_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => self.dismiss_codes(),
+            code => self.handle_codes_key(code),
+        }
+    }
+
+    fn handle_show_codes_overlay_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => {
+                if let Mode::Main(main) = &mut self.mode {
+                    main.overlay = Overlay::None;
+                }
+            }
+            code => self.handle_codes_key(code),
+        }
+    }
+
+    fn handle_codes_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Up => self.move_codes_selection(-1),
+            KeyCode::Down => self.move_codes_selection(1),
+            KeyCode::Char('c') | KeyCode::Char('C') => self.copy_backup_codes(false),
+            KeyCode::Char('a') | KeyCode::Char('A') => self.copy_backup_codes(true),
+            _ => {}
+        }
+    }
+
+    fn move_codes_selection(&mut self, delta: i32) {
+        match &mut self.mode {
+            Mode::ShowCodes(ui) => move_code_selection(&ui.codes, &mut ui.selected, delta),
+            Mode::Main(main) => {
+                if let Overlay::ShowCodes(overlay) = &mut main.overlay {
+                    move_code_selection(&overlay.codes, &mut overlay.selected, delta);
+                }
+            }
+            Mode::Lock(_) => {}
+        }
+    }
+
+    fn set_codes_feedback(&mut self, message: String, error: bool) {
+        match &mut self.mode {
+            Mode::ShowCodes(ui) => ui.feedback = Some((message, error)),
+            Mode::Main(main) => {
+                if let Overlay::ShowCodes(overlay) = &mut main.overlay {
+                    overlay.feedback = Some((message, error));
+                }
+            }
+            Mode::Lock(_) => {}
+        }
+    }
+
+    fn backup_codes_payload(
+        codes: &[String],
+        selected: usize,
+        all: bool,
+    ) -> Option<(String, usize, usize)> {
+        if codes.is_empty() {
+            return None;
+        }
+        let idx = selected.min(codes.len() - 1);
+        let text = if all {
+            codes.join("\n")
+        } else {
+            codes[idx].clone()
+        };
+        Some((text, idx, codes.len()))
+    }
+
+    fn copy_backup_codes(&mut self, all: bool) {
+        let payload = match &self.mode {
+            Mode::ShowCodes(ui) => Self::backup_codes_payload(&ui.codes, ui.selected, all),
+            Mode::Main(main) => match &main.overlay {
+                Overlay::ShowCodes(overlay) => {
+                    Self::backup_codes_payload(&overlay.codes, overlay.selected, all)
+                }
+                _ => None,
+            },
+            Mode::Lock(_) => None,
+        };
+        let Some((text, selected_idx, count)) = payload else {
+            return;
+        };
+        let token = self.clipboard.copy(&text);
+        let target = if all {
+            CopyTarget::CodesAll
+        } else {
+            CopyTarget::CodesCode(selected_idx)
+        };
+        self.pending_copy = Some(PendingCopy { token, target });
+        let message = if all {
+            format!("copying all {count} Backup Codes...")
+        } else {
+            format!("copying Backup Code {}...", selected_idx + 1)
+        };
+        self.set_codes_feedback(message, false);
     }
 
     fn handle_main_key(&mut self, key: KeyEvent) {
@@ -1010,6 +1617,12 @@ impl App {
             ));
             return;
         }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+            if main.module == 3 {
+                main.disconnect_sftp();
+            }
+            return;
+        }
         if main.filter_editing {
             match key.code {
                 KeyCode::Enter => {
@@ -1053,7 +1666,7 @@ impl App {
             KeyCode::Char('p') => {
                 main.overlay = Overlay::ChangePassword(ChangePwFlow {
                     step: PwStep::Current,
-                    kb: KbState::default(),
+                    secret: SecretInput::default(),
                     first_new: String::new(),
                     error: None,
                 });
@@ -1212,14 +1825,23 @@ impl App {
         let zones = self.click_zones.clone();
         for (rect, action) in zones.iter().rev() {
             if rect.contains(pos.into()) {
-                if let ClickAction::Tab(idx) = action {
-                    if let Mode::Main(main) = &mut self.mode {
-                        if *idx < main.tabs.len() {
-                            main.active_tab = Some(*idx);
-                            main.terminal_focus = true;
+                match action {
+                    ClickAction::UiTab => {
+                        if let Mode::Main(main) = &mut self.mode {
+                            main.terminal_focus = false;
                             main.last_activity = Instant::now();
                         }
                     }
+                    ClickAction::Tab(idx) => {
+                        if let Mode::Main(main) = &mut self.mode {
+                            if *idx < main.tabs.len() {
+                                main.active_tab = Some(*idx);
+                                main.terminal_focus = true;
+                                main.last_activity = Instant::now();
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -1227,6 +1849,19 @@ impl App {
     }
 
     fn handle_main_overlay_key(&mut self, key: KeyEvent) {
+        if let Mode::Main(main) = &self.mode
+            && matches!(main.overlay, Overlay::ShowCodes(_))
+        {
+            self.handle_show_codes_overlay_key(key);
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('v') | KeyCode::Char('V'))
+            && matches!(&self.mode, Mode::Main(main) if matches!(main.overlay, Overlay::Form(_)))
+        {
+            self.paste_into_form();
+            return;
+        }
         let Mode::Main(main) = &mut self.mode else {
             return;
         };
@@ -1236,24 +1871,57 @@ impl App {
                     key.code,
                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?')
                 ) {
+                    self.pending_paste.clear();
                     main.overlay = Overlay::None;
                 }
             }
-            Overlay::ShowCodes(_) => {
-                if key.code == KeyCode::Enter {
-                    main.overlay = Overlay::None;
-                }
-            }
+            Overlay::ShowCodes(_) => {}
             Overlay::ChangePassword(_) => {
-                if key.code == KeyCode::Esc {
-                    main.overlay = Overlay::None;
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let mut secret_action: Option<SecretAction> = None;
+                let mut submit = false;
+                if let Overlay::ChangePassword(flow) = &mut main.overlay {
+                    if key.code == KeyCode::Esc {
+                        self.pending_paste.clear();
+                        main.overlay = Overlay::None;
+                    } else if ctrl && matches!(key.code, KeyCode::Char('v') | KeyCode::Char('V')) {
+                        secret_action = Some(SecretAction::Paste);
+                    } else if ctrl && key.code == KeyCode::Char('g') {
+                        if flow.step == PwStep::New {
+                            secret_action = Some(SecretAction::Generate);
+                        }
+                    } else if ctrl && key.code == KeyCode::Char('y') {
+                        if !flow.secret.text.is_empty() {
+                            secret_action = Some(SecretAction::Copy);
+                        }
+                    } else {
+                        match key.code {
+                            KeyCode::Enter => submit = true,
+                            KeyCode::Backspace => {
+                                flow.secret.backspace();
+                                flow.error = None;
+                            }
+                            KeyCode::Char(c) if !ctrl && !alt => {
+                                flow.secret.push_char(c);
+                                flow.error = None;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                // keyboard input intentionally ignored for master password
+                if let Some(action) = secret_action {
+                    self.handle_secret_action(action);
+                } else if submit {
+                    self.submit_change_password_step();
+                }
             }
             Overlay::Form(_) => {
                 if let Overlay::Form(form) = &mut main.overlay {
+                    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                     match key.code {
                         KeyCode::Esc => {
+                            self.pending_paste.clear();
                             main.overlay = Overlay::None;
                             return;
                         }
@@ -1287,7 +1955,7 @@ impl App {
                             return;
                         }
                         KeyCode::Char(c) => {
-                            if key.modifiers.contains(KeyModifiers::CONTROL) {
+                            if ctrl {
                                 return;
                             }
                             if let Some(f) = form.fields.get_mut(form.focus) {
@@ -1308,13 +1976,10 @@ impl App {
                 }
             }
             Overlay::Confirm(_) => {
-                let yes = matches!(
-                    key.code,
-                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
-                );
+                let yes = matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y'));
                 let no = matches!(
                     key.code,
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter
                 );
                 if yes {
                     self.confirm_modal_yes();
@@ -1323,13 +1988,10 @@ impl App {
                 }
             }
             Overlay::HostKey(_) => {
-                let yes = matches!(
-                    key.code,
-                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
-                );
+                let yes = matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y'));
                 let no = matches!(
                     key.code,
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter
                 );
                 if yes {
                     self.host_key_modal_answer(true);
@@ -1372,7 +2034,9 @@ impl App {
         }
         let Some(action) = action else { return };
         match action {
-            ClickAction::Kb(k) => self.apply_kb_key(k),
+            ClickAction::SecretGenerate => self.handle_secret_action(SecretAction::Generate),
+            ClickAction::SecretPaste => self.handle_secret_action(SecretAction::Paste),
+            ClickAction::SecretCopy => self.handle_secret_action(SecretAction::Copy),
             ClickAction::FormField(i) => {
                 if let Mode::Main(main) = &mut self.mode {
                     if let Overlay::Form(f) = &mut main.overlay {
@@ -1389,8 +2053,10 @@ impl App {
                     }
                 }
             }
+            ClickAction::FormPaste => self.paste_into_form(),
             ClickAction::FormSubmit => self.submit_current_form(),
             ClickAction::FormCancel => {
+                self.pending_paste.clear();
                 if let Mode::Main(main) = &mut self.mode {
                     main.overlay = Overlay::None;
                 }
@@ -1411,6 +2077,17 @@ impl App {
                     main.pending_transfer = None;
                 }
             }
+            ClickAction::CodesSelect(i) => {
+                if let Mode::Main(main) = &mut self.mode {
+                    if let Overlay::ShowCodes(overlay) = &mut main.overlay {
+                        if i < overlay.codes.len() {
+                            overlay.selected = i;
+                        }
+                    }
+                }
+            }
+            ClickAction::CodesCopySelected => self.copy_backup_codes(false),
+            ClickAction::CodesCopyAll => self.copy_backup_codes(true),
             ClickAction::CodesContinue => {
                 if let Mode::ShowCodes(_) = &self.mode {
                     self.dismiss_codes();
@@ -1421,45 +2098,12 @@ impl App {
             ClickAction::HelpClose | ClickAction::ModalCancel => {
                 if let Mode::Main(main) = &mut self.mode {
                     if matches!(main.overlay, Overlay::ChangePassword(_) | Overlay::Help) {
+                        self.pending_paste.clear();
                         main.overlay = Overlay::None;
                     }
                 }
             }
             _ => {}
-        }
-    }
-
-    fn apply_kb_key(&mut self, key: KbKey) {
-        match &mut self.mode {
-            Mode::Lock(lock) => {
-                if let Some(kb) = lock.kb_mut() {
-                    kb.apply(&key);
-                    if let LockUi::Password { error, .. }
-                    | LockUi::SetupEnter { error, .. }
-                    | LockUi::SetupConfirm { error, .. }
-                    | LockUi::BackupEnter { error, .. }
-                    | LockUi::BackupNew { error, .. }
-                    | LockUi::BackupConfirm { error, .. }
-                    | LockUi::ImportNew { error, .. }
-                    | LockUi::ImportConfirm { error, .. } = lock
-                    {
-                        *error = None;
-                    }
-                    if key == KbKey::Enter {
-                        self.submit_kb_lock();
-                    }
-                }
-            }
-            Mode::Main(main) => {
-                if let Overlay::ChangePassword(flow) = &mut main.overlay {
-                    flow.kb.apply(&key);
-                    flow.error = None;
-                    if key == KbKey::Enter {
-                        self.submit_change_password_step();
-                    }
-                }
-            }
-            Mode::ShowCodes(_) => {}
         }
     }
 
@@ -1503,35 +2147,56 @@ impl App {
             ClickAction::Cmd(cmd) => {
                 self.handle_ui_command(cmd);
             }
-            ClickAction::Kb(k) => self.apply_kb_key(k),
+            ClickAction::SecretGenerate => self.handle_secret_action(SecretAction::Generate),
+            ClickAction::SecretPaste => self.handle_secret_action(SecretAction::Paste),
+            ClickAction::SecretCopy => self.handle_secret_action(SecretAction::Copy),
             ClickAction::LockBackup => {
+                self.pending_paste.clear();
                 self.mode = Mode::Lock(LockUi::BackupEnter {
-                    kb: KbState::default(),
+                    secret: SecretInput::default(),
                     error: None,
                 });
             }
             ClickAction::LockImport => {
+                self.pending_paste.clear();
                 self.mode = Mode::Lock(LockUi::ImportPath {
                     input: String::new(),
                     error: None,
                 });
             }
+            ClickAction::LockReplaceConfirm => self.submit_lock(),
             ClickAction::LockQuit => self.request_quit(),
             ClickAction::LockCancel => {
+                self.pending_paste.clear();
                 let has_vault = self.paths.vault().exists();
                 self.mode = Mode::Lock(if has_vault {
                     LockUi::Password {
-                        kb: KbState::default(),
+                        secret: SecretInput::default(),
                         error: None,
                     }
                 } else {
                     LockUi::SetupEnter {
-                        kb: KbState::default(),
+                        secret: SecretInput::default(),
                         error: None,
                     }
                 });
             }
+            ClickAction::CodesSelect(i) => {
+                if let Mode::ShowCodes(ui) = &mut self.mode {
+                    if i < ui.codes.len() {
+                        ui.selected = i;
+                    }
+                }
+            }
+            ClickAction::CodesCopySelected => self.copy_backup_codes(false),
+            ClickAction::CodesCopyAll => self.copy_backup_codes(true),
             ClickAction::CodesContinue => self.dismiss_codes(),
+            ClickAction::UiTab => {
+                if let Mode::Main(main) = &mut self.mode {
+                    main.terminal_focus = false;
+                    main.last_activity = Instant::now();
+                }
+            }
             _ => self.handle_main_click_action(action),
         }
     }
@@ -1564,6 +2229,11 @@ impl App {
                     main.folder_focus = false;
                 }
                 self.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+            }
+            UiCommand::TransferDisconnect => {
+                if let Mode::Main(main) = &mut self.mode {
+                    main.disconnect_sftp();
+                }
             }
             UiCommand::Lock => self.lock(),
             UiCommand::Quit => self.request_quit(),
@@ -1614,6 +2284,9 @@ impl App {
         };
         main.last_activity = Instant::now();
         match action {
+            ClickAction::UiTab => {
+                main.terminal_focus = false;
+            }
             ClickAction::Sidebar(i) => {
                 main.module = i.min(3);
                 main.terminal_focus = false;
@@ -1665,8 +2338,10 @@ impl App {
                     form.focus = i;
                 }
             }
+            ClickAction::FormPaste => self.paste_into_form(),
             ClickAction::FormSubmit => self.submit_current_form(),
             ClickAction::FormCancel => {
+                self.pending_paste.clear();
                 main.overlay = Overlay::None;
             }
             ClickAction::ConfirmYes => self.confirm_modal_yes(),
@@ -2077,7 +2752,9 @@ impl App {
                         let token = self.clipboard.copy(&pw);
                         self.pending_copy = Some(PendingCopy {
                             token,
-                            success_status: "Host password copied to clipboard; clears in 2 minutes",
+                            target: CopyTarget::Main(
+                                "Host password copied to clipboard; clears in 2 minutes",
+                            ),
                         });
                         main.set_status("copying Host password...");
                     } else {
@@ -2154,17 +2831,15 @@ impl App {
             .as_ref()
             .and_then(|id| main.data.keys.iter().find(|k| &k.id == id).cloned());
         let known = main.data.known_hosts.clone();
+        let old_handle = main.transfer.transfer_reset();
+        main.pending_transfer = None;
         main.module = 3;
         main.transfer.host_id = Some(host.id.clone());
         main.transfer.host_label = host.label.clone();
-        main.transfer.handle = None;
         main.transfer.connecting = true;
-        main.transfer.remote_path = ".".into();
-        main.transfer.remote_entries.clear();
-        main.transfer.remote_sel = 0;
-        main.transfer.focus_local = true;
+        let session_id = main.transfer.session_id;
         main.set_status(format!("connecting sftp to {}...", host.label));
-        sftp::spawn_connect(host, key, known, self.tx.clone());
+        sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
     }
 
     fn handle_keys_key(&mut self, key: KeyEvent) {
@@ -2227,7 +2902,9 @@ impl App {
                     let token = self.clipboard.copy(&k.public_key);
                     self.pending_copy = Some(PendingCopy {
                         token,
-                        success_status: "Key public copied to clipboard; clears in 2 minutes",
+                        target: CopyTarget::Main(
+                            "Key public copied to clipboard; clears in 2 minutes",
+                        ),
                     });
                     main.set_status("copying Key public...");
                 } else {
@@ -2239,7 +2916,9 @@ impl App {
                     let token = self.clipboard.copy(&k.private_key);
                     self.pending_copy = Some(PendingCopy {
                         token,
-                        success_status: "Key private copied to clipboard; clears in 2 minutes",
+                        target: CopyTarget::Main(
+                            "Key private copied to clipboard; clears in 2 minutes",
+                        ),
                     });
                     main.set_status("copying Key private...");
                 } else {
@@ -2409,7 +3088,12 @@ impl App {
                     main.transfer.remote_path = parent.clone();
                     main.transfer.remote_sel = 0;
                     let handle = main.transfer.handle.clone().unwrap();
-                    sftp::spawn_list_remote(handle, parent, self.tx.clone());
+                    sftp::spawn_list_remote(
+                        main.transfer.session_id,
+                        handle,
+                        parent,
+                        self.tx.clone(),
+                    );
                 }
                 return;
             }
@@ -2495,7 +3179,12 @@ impl App {
                 if let Some(handle) = main.transfer.handle.clone() {
                     main.transfer.remote_path = next.clone();
                     main.transfer.remote_sel = 0;
-                    sftp::spawn_list_remote(handle, next, self.tx.clone());
+                    sftp::spawn_list_remote(
+                        main.transfer.session_id,
+                        handle,
+                        next,
+                        self.tx.clone(),
+                    );
                 }
             } else {
                 self.transfer_download_selected();
@@ -2536,7 +3225,13 @@ impl App {
             .to_string();
         let remote = sftp::join_path(&main.transfer.remote_path, &entry.name);
         main.set_status(format!("checking remote {}...", remote));
-        sftp::spawn_check_upload(handle, local, remote, self.tx.clone());
+        sftp::spawn_check_upload(
+            main.transfer.session_id,
+            handle,
+            local,
+            remote,
+            self.tx.clone(),
+        );
     }
 
     fn transfer_download_selected(&mut self) {
@@ -2698,7 +3393,14 @@ impl App {
         main.pending_transfer = None;
         main.overlay = Overlay::None;
         main.set_status(format!("downloading {remote}..."));
-        sftp::spawn_download(handle, remote, local, cancel, self.tx.clone());
+        sftp::spawn_download(
+            main.transfer.session_id,
+            handle,
+            remote,
+            local,
+            cancel,
+            self.tx.clone(),
+        );
     }
 
     fn start_upload(&mut self, local: String, remote: String) {
@@ -2723,7 +3425,14 @@ impl App {
         main.pending_transfer = None;
         main.overlay = Overlay::None;
         main.set_status(format!("uploading {local}..."));
-        sftp::spawn_upload(handle, local, remote, cancel, self.tx.clone());
+        sftp::spawn_upload(
+            main.transfer.session_id,
+            handle,
+            local,
+            remote,
+            cancel,
+            self.tx.clone(),
+        );
     }
 
     fn conflict_overwrite(&mut self) {
@@ -2750,6 +3459,7 @@ impl App {
     }
 
     fn submit_current_form(&mut self) {
+        self.pending_paste.clear();
         let Mode::Main(main) = &mut self.mode else {
             return;
         };
@@ -3040,7 +3750,12 @@ impl App {
                     bail!("not connected to a host");
                 };
                 let path = sftp::join_path(&main.transfer.remote_path, &name);
-                sftp::spawn_op(handle, sftp::SftpOp::Mkdir(path), self.tx.clone());
+                sftp::spawn_op(
+                    main.transfer.session_id,
+                    handle,
+                    sftp::SftpOp::Mkdir(path),
+                    self.tx.clone(),
+                );
                 main.set_status(format!("creating directory {name}..."));
                 Ok(())
             }
@@ -3077,7 +3792,12 @@ impl App {
                 };
                 let parent = sftp::parent_path(&old);
                 let target = sftp::join_path(&parent, &name);
-                sftp::spawn_op(handle, sftp::SftpOp::Rename(old, target), self.tx.clone());
+                sftp::spawn_op(
+                    main.transfer.session_id,
+                    handle,
+                    sftp::SftpOp::Rename(old, target),
+                    self.tx.clone(),
+                );
                 main.set_status("renaming...");
                 Ok(())
             }
@@ -3094,19 +3814,14 @@ impl App {
                     .as_ref()
                     .and_then(|id| main.data.keys.iter().find(|k| &k.id == id).cloned());
                 let known = main.data.known_hosts.clone();
-                if let Some(active) = &main.transfer.active {
-                    active.cancel.store(true, Ordering::Relaxed);
-                }
-                main.transfer.active = None;
+                let old_handle = main.transfer.transfer_reset();
+                main.pending_transfer = None;
                 main.transfer.host_id = Some(host.id.clone());
                 main.transfer.host_label = host.label.clone();
-                main.transfer.handle = None;
                 main.transfer.connecting = true;
-                main.transfer.remote_path = ".".into();
-                main.transfer.remote_entries.clear();
-                main.transfer.remote_sel = 0;
+                let session_id = main.transfer.session_id;
                 main.set_status(format!("connecting sftp to {}...", host.label));
-                sftp::spawn_connect(host, key, known, self.tx.clone());
+                sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
                 Ok(())
             }
             FormPurpose::ExportPath => {
@@ -3128,11 +3843,7 @@ impl App {
                     let Mode::Main(main) = &mut self.mode else {
                         bail!("not unlocked")
                     };
-                    main.overlay = Overlay::Form(FormState::new(
-                        "Export passphrase (min 12 chars)",
-                        FormPurpose::ExportPassphrase(path),
-                        vec![FormField::masked("passphrase", "")],
-                    ));
+                    main.overlay = Overlay::Form(export_passphrase_form(path));
                 }
                 Ok(())
             }
@@ -3140,6 +3851,9 @@ impl App {
                 let pass = form.value(0).to_string();
                 if pass.chars().count() < MIN_PASSWORD_LEN {
                     bail!("passphrase must be at least {MIN_PASSWORD_LEN} characters");
+                }
+                if pass != form.value(1) {
+                    bail!("passphrases do not match");
                 }
                 let Mode::Main(main) = &self.mode else {
                     bail!("not unlocked")
@@ -3236,14 +3950,10 @@ impl App {
                 } else {
                     sftp::SftpOp::DeleteFile(path)
                 };
-                sftp::spawn_op(handle, op, self.tx.clone());
+                sftp::spawn_op(main.transfer.session_id, handle, op, self.tx.clone());
             }
             ConfirmAction::ExportOverwrite(path) => {
-                main.overlay = Overlay::Form(FormState::new(
-                    "Export passphrase (min 12 chars)",
-                    FormPurpose::ExportPassphrase(path),
-                    vec![FormField::masked("passphrase", "")],
-                ));
+                main.overlay = Overlay::Form(export_passphrase_form(path));
             }
         }
     }
@@ -3256,10 +3966,19 @@ impl App {
             Overlay::HostKey(m) => m,
             _ => return,
         };
-        if let Some(reply) = modal.reply {
-            let _ = reply.send(accept);
-        }
+        let delivered = modal
+            .reply
+            .map(|reply| reply.send(accept).is_ok())
+            .unwrap_or(false);
         if accept {
+            if !delivered {
+                main.set_error(format!(
+                    "host key not trusted for {}:{}: connection closed; retry",
+                    modal.address, modal.port
+                ));
+                self.show_next_prompt();
+                return;
+            }
             trust_known_host(
                 &mut main.data.known_hosts,
                 KnownHost {
@@ -3301,17 +4020,18 @@ impl App {
             return;
         };
         let step = flow.step;
-        let input = flow.kb.input.clone();
+        let input = flow.secret.text.clone();
+        let generated = flow.secret.generated;
         match step {
             PwStep::Current => match main.envelope.unlock_password(&input) {
                 Ok(_) => {
                     flow.step = PwStep::New;
-                    flow.kb = KbState::default();
+                    flow.secret = SecretInput::default();
                     flow.error = None;
                 }
                 Err(_) => {
                     flow.error = Some("wrong master password".into());
-                    flow.kb = KbState::default();
+                    flow.secret = SecretInput::default();
                 }
             },
             PwStep::New => {
@@ -3323,13 +4043,13 @@ impl App {
                 }
                 flow.first_new = input;
                 flow.step = PwStep::Confirm;
-                flow.kb = KbState::default();
+                flow.secret = confirm_secret(&flow.first_new, generated);
                 flow.error = None;
             }
             PwStep::Confirm => {
                 if input != flow.first_new {
                     flow.error = Some("passwords do not match".into());
-                    flow.kb = KbState::default();
+                    flow.secret = SecretInput::default();
                     return;
                 }
                 let new_pw = input;
@@ -3342,7 +4062,7 @@ impl App {
                             Ok(()) => {
                                 main.envelope = env;
                                 main.key = key;
-                                main.overlay = Overlay::ShowCodes(codes);
+                                main.overlay = Overlay::ShowCodes(CodesOverlay::new(codes));
                                 main.set_status("master password changed; save new backup codes");
                             }
                             Err(e) => {
@@ -3370,6 +4090,7 @@ impl App {
                 port,
                 key_type,
                 fingerprint,
+                trusted_fingerprint,
                 mismatch,
                 reply,
             } => {
@@ -3379,6 +4100,7 @@ impl App {
                     port,
                     key_type,
                     fingerprint,
+                    trusted_fingerprint,
                     mismatch,
                     reply: Some(reply),
                 };
@@ -3457,34 +4179,48 @@ impl App {
                     }
                 }
             }
-            AppEvent::SftpConnected { host_id, result } => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if main.transfer.host_id.as_deref() != Some(host_id.as_str()) {
-                        return;
+            AppEvent::SftpConnected {
+                session_id,
+                host_id,
+                result,
+            } => {
+                let Mode::Main(main) = &mut self.mode else {
+                    if let Ok(handle) = result {
+                        sftp::spawn_disconnect(handle);
                     }
-                    main.transfer.connecting = false;
-                    match result {
-                        Ok(handle) => {
-                            main.transfer.handle = Some(handle.clone());
-                            main.set_status(format!(
-                                "sftp connected to {}",
-                                main.transfer.host_label
-                            ));
-                            sftp::spawn_list_remote(handle, ".".into(), self.tx.clone());
-                        }
-                        Err(e) => {
-                            main.transfer.handle = None;
-                            main.set_error(format!("sftp connection failed: {e}"));
-                        }
+                    return;
+                };
+                if session_id != main.transfer.session_id
+                    || main.transfer.host_id.as_deref() != Some(host_id.as_str())
+                {
+                    if let Ok(handle) = result {
+                        sftp::spawn_disconnect(handle);
+                    }
+                    return;
+                }
+                main.transfer.connecting = false;
+                match result {
+                    Ok(handle) => {
+                        main.transfer.handle = Some(handle.clone());
+                        main.set_status(format!("sftp connected to {}", main.transfer.host_label));
+                        sftp::spawn_list_remote(session_id, handle, ".".into(), self.tx.clone());
+                    }
+                    Err(e) => {
+                        main.transfer.handle = None;
+                        main.set_error(format!("sftp connection failed: {e}"));
                     }
                 }
             }
             AppEvent::SftpListed {
+                session_id,
                 path,
                 entries,
                 error,
             } => {
-                if let Mode::Main(main) = &mut self.mode {
+                if let Mode::Main(main) = &mut self.mode
+                    && session_id == main.transfer.session_id
+                    && main.transfer.handle.is_some()
+                {
                     if let Some(err) = error {
                         main.set_error(format!("remote list failed: {err}"));
                     } else if let Some(entries) = entries {
@@ -3497,13 +4233,20 @@ impl App {
                     }
                 }
             }
-            AppEvent::SftpOpDone { ok, message } => {
-                if let Mode::Main(main) = &mut self.mode {
+            AppEvent::SftpOpDone {
+                session_id,
+                ok,
+                message,
+            } => {
+                if let Mode::Main(main) = &mut self.mode
+                    && session_id == main.transfer.session_id
+                    && main.transfer.handle.is_some()
+                {
                     if ok {
                         main.set_status(message);
                         if let Some(handle) = main.transfer.handle.clone() {
                             let path = main.transfer.remote_path.clone();
-                            sftp::spawn_list_remote(handle, path, self.tx.clone());
+                            sftp::spawn_list_remote(session_id, handle, path, self.tx.clone());
                         }
                     } else {
                         main.set_error(message);
@@ -3511,12 +4254,16 @@ impl App {
                 }
             }
             AppEvent::UploadCheck {
+                session_id,
                 local_path,
                 remote_path,
                 exists,
                 error,
             } => {
-                if let Mode::Main(main) = &mut self.mode {
+                if let Mode::Main(main) = &mut self.mode
+                    && session_id == main.transfer.session_id
+                    && main.transfer.handle.is_some()
+                {
                     if let Some(err) = error {
                         main.set_error(format!("upload check failed: {err}"));
                     } else if exists {
@@ -3532,23 +4279,36 @@ impl App {
                     }
                 }
             }
-            AppEvent::TransferProgress { bytes, total } => {
-                if let Mode::Main(main) = &mut self.mode {
+            AppEvent::TransferProgress {
+                session_id,
+                bytes,
+                total,
+            } => {
+                if let Mode::Main(main) = &mut self.mode
+                    && session_id == main.transfer.session_id
+                {
                     if let Some(active) = &mut main.transfer.active {
                         active.bytes = bytes;
                         active.total = total;
                     }
                 }
             }
-            AppEvent::TransferDone { ok, message } => {
-                if let Mode::Main(main) = &mut self.mode {
+            AppEvent::TransferDone {
+                session_id,
+                ok,
+                message,
+            } => {
+                if let Mode::Main(main) = &mut self.mode
+                    && session_id == main.transfer.session_id
+                    && main.transfer.handle.is_some()
+                {
                     main.transfer.active = None;
                     if ok {
                         main.set_status(message);
                         main.transfer.reload_local();
                         if let Some(handle) = main.transfer.handle.clone() {
                             let path = main.transfer.remote_path.clone();
-                            sftp::spawn_list_remote(handle, path, self.tx.clone());
+                            sftp::spawn_list_remote(session_id, handle, path, self.tx.clone());
                         }
                     } else {
                         main.set_error(format!("transfer failed: {message}"));
@@ -3562,25 +4322,94 @@ impl App {
         for event in self.clipboard.poll_events() {
             match event {
                 ClipboardEvent::Copied(token) => {
-                    if self
+                    let pending = if self
                         .pending_copy
                         .as_ref()
                         .is_some_and(|pending| pending.token == token)
-                        && let Some(pending) = self.pending_copy.take()
-                        && let Mode::Main(main) = &mut self.mode
                     {
-                        main.set_status(pending.success_status);
+                        self.pending_copy.take()
+                    } else {
+                        None
+                    };
+                    if let Some(pending) = pending {
+                        match pending.target {
+                            CopyTarget::Main(message) => {
+                                if let Mode::Main(main) = &mut self.mode {
+                                    main.set_status(message);
+                                }
+                            }
+                            CopyTarget::Secret => {
+                                if let Mode::Lock(lock) = &mut self.mode {
+                                    if lock.secret().is_some() {
+                                        lock.clear_error();
+                                    }
+                                } else if let Mode::Main(main) = &mut self.mode
+                                    && let Overlay::ChangePassword(flow) = &mut main.overlay
+                                {
+                                    flow.error = None;
+                                }
+                            }
+                            CopyTarget::CodesCode(index) => {
+                                self.set_codes_feedback(
+                                    format!(
+                                        "Backup Code {} copied; clears in 2 minutes",
+                                        index + 1
+                                    ),
+                                    false,
+                                );
+                            }
+                            CopyTarget::CodesAll => {
+                                self.set_codes_feedback(
+                                    "All Backup Codes copied; clears in 2 minutes".into(),
+                                    false,
+                                );
+                            }
+                        }
                     }
                 }
                 ClipboardEvent::CopyFailed { token, error } => {
-                    if self
+                    let pending = if self
                         .pending_copy
                         .as_ref()
                         .is_some_and(|pending| pending.token == token)
                     {
-                        self.pending_copy = None;
-                        if let Mode::Main(main) = &mut self.mode {
-                            main.set_error(error.to_string());
+                        self.pending_copy.take()
+                    } else {
+                        None
+                    };
+                    if let Some(pending) = pending {
+                        match pending.target {
+                            CopyTarget::Main(_) => {
+                                if let Mode::Main(main) = &mut self.mode {
+                                    main.set_error(error.to_string());
+                                }
+                            }
+                            CopyTarget::Secret => {
+                                let message = error.to_string();
+                                if let Mode::Lock(lock) = &mut self.mode {
+                                    if lock.secret().is_some() {
+                                        lock.set_error(message);
+                                    }
+                                } else if let Mode::Main(main) = &mut self.mode
+                                    && let Overlay::ChangePassword(flow) = &mut main.overlay
+                                {
+                                    flow.error = Some(message);
+                                }
+                            }
+                            CopyTarget::CodesCode(_) | CopyTarget::CodesAll => {
+                                self.set_codes_feedback(error.to_string(), true);
+                            }
+                        }
+                    }
+                }
+                ClipboardEvent::Pasted { token, result } => {
+                    if let Some(pos) = self
+                        .pending_paste
+                        .iter()
+                        .position(|(pending, _)| pending == &token)
+                    {
+                        if let Some((_, target)) = self.pending_paste.remove(pos) {
+                            self.apply_paste(target, result);
                         }
                     }
                 }
@@ -3588,16 +4417,18 @@ impl App {
                     if let Mode::Main(main) = &mut self.mode {
                         main.set_status("clipboard cleared");
                     }
+                    self.set_codes_feedback("clipboard cleared".into(), false);
                 }
             }
         }
     }
 
     pub fn on_tick(&mut self) {
-        if self.clipboard.poll_expiry()
-            && let Mode::Main(main) = &mut self.mode
-        {
-            main.set_status("clipboard cleared");
+        if self.clipboard.poll_expiry() {
+            if let Mode::Main(main) = &mut self.mode {
+                main.set_status("clipboard cleared");
+            }
+            self.set_codes_feedback("clipboard cleared".into(), false);
         }
         self.handle_clipboard_events();
         if let Mode::Main(main) = &mut self.mode {

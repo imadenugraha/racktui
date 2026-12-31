@@ -24,7 +24,8 @@ Spec-Driven Development rule for this repository:
 | Storage | `racktui::storage` | Atomic writes, `0600` permissions, backups, config, single-instance lock | Encryption correctness |
 | Domain | `racktui::domain` | Host filtering, tag/port parsing, known-host verdicts, tunnel rules | Rendering, network I/O |
 | SSH/SFTP boundary | `racktui::ssh`, `sftp`, `tunnel` | Auth, host-key prompts, PTY, SFTP operations, port forwarding | Visual layout, animation |
-| Clipboard | `racktui::clipboard` | Copy/clear policy, backend fallback, timeout, 120-second auto-clear, OSC 52 encoding | Real OS clipboard/terminal support, visual layout |
+| Clipboard | `racktui::clipboard` | Copy/clear/paste-read policy, backend fallback, timeout, 120-second auto-clear, OSC 52 encoding | Real OS clipboard/terminal support, visual layout |
+| App/Forms/UI events | `racktui::app`, `racktui::forms`, `racktui::ui_events` | Lock/main state transitions, keyboard and mouse routing, form modals, terminal workspace lifecycle, copy feedback targets | Rendering geometry and colors, real terminal and SSH I/O, real OS clipboard backends |
 
 ## Specs
 
@@ -34,6 +35,13 @@ Spec-Driven Development rule for this repository:
 - [0004-ssh-boundary.md](0004-ssh-boundary.md) — SSH auth, PTY, SFTP, tunnels
 - [0005-debian-package.md](0005-debian-package.md) — Debian package build, CLI flags, verification
 - [0006-clipboard-auto-clear.md](0006-clipboard-auto-clear.md) — clipboard backends, fallback, 2-minute auto-clear
+- [0007-github-actions-security-advisory.md](0007-github-actions-security-advisory.md) — RustSec advisory gate, pinned workflow, exit codes, policy ignores
+- [0008-critical-safety-fixes.md](0008-critical-safety-fixes.md) — lock shortcuts, safe Enter defaults, host-key comparison, explicit themes, Import/Export safeguards
+- [0009-terminal-workspace-and-codes.md](0009-terminal-workspace-and-codes.md) — visible UI tab, centered copyable Backup Codes, terminal disconnect stays in terminal view
+- [0010-github-themes.md](0010-github-themes.md) — explicit GitHub Dark and GitHub White palettes independent of terminal theme
+- [0011-form-clipboard-paste.md](0011-form-clipboard-paste.md) — clipboard paste in form fields, visible Paste action, actionable read error
+- [0012-sftp-disconnect.md](0012-sftp-disconnect.md) — explicit SFTP disconnect via button or Ctrl+D, cancel active transfer, close SSH handle
+- [0013-master-password-entry.md](0013-master-password-entry.md) — keyboard entry, clipboard paste, strong password generation
 
 ## Adding a change
 

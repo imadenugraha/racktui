@@ -1,5 +1,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use racktui::crypto::{BACKUP_CODE_COUNT, Envelope, MIN_PASSWORD_LEN, create_export, create_vault};
+use racktui::crypto::{
+    BACKUP_CODE_COUNT, Envelope, MIN_PASSWORD_LEN, create_export, create_vault,
+    generate_master_password,
+};
 use racktui::model::{Folder, Host, VaultData};
 
 fn sample_data() -> VaultData {
@@ -32,6 +35,17 @@ fn master_password_roundtrip_and_wrong_password_rejected() {
 fn short_master_password_rejected() {
     let short = "x".repeat(MIN_PASSWORD_LEN - 1);
     assert!(create_vault(&sample_data(), &short).is_err());
+}
+
+#[test]
+fn generate_master_password_meets_strength_rules() {
+    let pw = generate_master_password();
+    assert_eq!(pw.chars().count(), 20);
+    assert!(pw.chars().any(|c| c.is_ascii_uppercase()));
+    assert!(pw.chars().any(|c| c.is_ascii_lowercase()));
+    assert!(pw.chars().any(|c| c.is_ascii_digit()));
+    assert!(pw.chars().any(|c| !c.is_ascii_alphanumeric()));
+    assert_ne!(pw, generate_master_password());
 }
 
 #[test]

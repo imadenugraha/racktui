@@ -23,6 +23,79 @@ async fn recv_event(rx: &mut UnboundedReceiver<AppEvent>) -> AppEvent {
 }
 
 #[tokio::test]
+async fn sftp_disconnect_closes_ssh_handle() {
+    let server = FakeServer::start().await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = ssh::connect(
+        &server.host("secret"),
+        None,
+        &[server.known_host()],
+        tx,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!handle.is_closed());
+    sftp::spawn_disconnect(handle.clone());
+    timeout(Duration::from_secs(2), async {
+        while !handle.is_closed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("handle did not close after sftp disconnect");
+}
+
+#[tokio::test]
+async fn sftp_reconnect_disconnects_old_handle_before_connect() {
+    let server = FakeServer::start().await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let old = ssh::connect(
+        &server.host("secret"),
+        None,
+        &[server.known_host()],
+        tx.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!old.is_closed());
+
+    let host = server.host("secret");
+    let host_id = host.id.clone();
+    sftp::spawn_connect(
+        2,
+        Some(old.clone()),
+        host,
+        None,
+        vec![server.known_host()],
+        tx,
+    );
+
+    loop {
+        match recv_event(&mut rx).await {
+            AppEvent::SftpConnected {
+                session_id,
+                host_id: got_host_id,
+                result,
+            } => {
+                assert_eq!(session_id, 2);
+                assert_eq!(got_host_id, host_id);
+                let new = result.expect("new sftp connect failed");
+                assert!(
+                    old.is_closed(),
+                    "old handle must be closed before new SftpConnected"
+                );
+                assert!(!new.is_closed());
+                sftp::spawn_disconnect(new);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
 async fn password_auth_connect_and_wrong_password_rejected() {
     let server = FakeServer::start().await.unwrap();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -89,6 +162,7 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
             address,
             port,
             fingerprint,
+            trusted_fingerprint,
             mismatch,
             reply,
             ..
@@ -97,6 +171,7 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
             assert_eq!(address, "127.0.0.1");
             assert_eq!(port, server.port);
             assert_eq!(fingerprint, server.fingerprint);
+            assert_eq!(trusted_fingerprint, None);
             assert!(!mismatch);
             reply.send(true).unwrap();
         }
@@ -146,12 +221,17 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
     match recv_event(&mut rx).await {
         AppEvent::HostKeyPrompt {
             fingerprint,
+            trusted_fingerprint,
             mismatch,
             reply,
             ..
         } => {
             assert!(mismatch);
             assert_eq!(fingerprint, server.fingerprint);
+            assert_eq!(
+                trusted_fingerprint.as_deref(),
+                Some("SHA256:old-fingerprint")
+            );
             reply.send(false).unwrap();
         }
         _ => panic!("expected HostKeyPrompt"),
@@ -222,14 +302,16 @@ async fn sftp_upload_download_list_rename_delete() {
     .unwrap();
 
     // List remote home.
-    sftp::spawn_list_remote(handle.clone(), ".".into(), tx.clone());
+    sftp::spawn_list_remote(1, handle.clone(), ".".into(), tx.clone());
     loop {
         match recv_event(&mut rx).await {
             AppEvent::SftpListed {
+                session_id,
                 path,
                 entries,
                 error,
             } => {
+                assert_eq!(session_id, 1);
                 assert!(error.is_none(), "list error: {error:?}");
                 assert_eq!(path, "/");
                 let entries = entries.unwrap();
@@ -244,6 +326,7 @@ async fn sftp_upload_download_list_rename_delete() {
     let local_upload = local_dir.path.join("upload.bin");
     std::fs::write(&local_upload, b"upload-data").unwrap();
     sftp::spawn_upload(
+        1,
         handle.clone(),
         local_upload.to_string_lossy().to_string(),
         "/upload.bin".into(),
@@ -252,7 +335,12 @@ async fn sftp_upload_download_list_rename_delete() {
     );
     loop {
         match recv_event(&mut rx).await {
-            AppEvent::TransferDone { ok, message } => {
+            AppEvent::TransferDone {
+                session_id,
+                ok,
+                message,
+            } => {
+                assert_eq!(session_id, 1);
                 assert!(ok, "upload failed: {message}");
                 break;
             }
@@ -267,6 +355,7 @@ async fn sftp_upload_download_list_rename_delete() {
     // Download.
     let local_download = local_dir.path.join("download.bin");
     sftp::spawn_download(
+        1,
         handle.clone(),
         "/hello.txt".into(),
         local_download.to_string_lossy().to_string(),
@@ -275,7 +364,12 @@ async fn sftp_upload_download_list_rename_delete() {
     );
     loop {
         match recv_event(&mut rx).await {
-            AppEvent::TransferDone { ok, message } => {
+            AppEvent::TransferDone {
+                session_id,
+                ok,
+                message,
+            } => {
+                assert_eq!(session_id, 1);
                 assert!(ok, "download failed: {message}");
                 break;
             }
@@ -285,12 +379,18 @@ async fn sftp_upload_download_list_rename_delete() {
     assert_eq!(std::fs::read(&local_download).unwrap(), b"hello remote");
 
     // mkdir.
-    sftp::spawn_op(handle.clone(), SftpOp::Mkdir("/newdir".into()), tx.clone());
+    sftp::spawn_op(
+        1,
+        handle.clone(),
+        SftpOp::Mkdir("/newdir".into()),
+        tx.clone(),
+    );
     wait_sftp_op(&mut rx).await;
     assert!(server.root.join("newdir").is_dir());
 
     // rename.
     sftp::spawn_op(
+        1,
         handle.clone(),
         SftpOp::Rename("/upload.bin".into(), "/renamed.txt".into()),
         tx.clone(),
@@ -301,6 +401,7 @@ async fn sftp_upload_download_list_rename_delete() {
 
     // delete file.
     sftp::spawn_op(
+        1,
         handle.clone(),
         SftpOp::DeleteFile("/renamed.txt".into()),
         tx.clone(),
@@ -309,14 +410,20 @@ async fn sftp_upload_download_list_rename_delete() {
     assert!(!server.root.join("renamed.txt").exists());
 
     // delete dir.
-    sftp::spawn_op(handle, SftpOp::DeleteDir("/newdir".into()), tx);
+    sftp::spawn_op(1, handle, SftpOp::DeleteDir("/newdir".into()), tx);
     wait_sftp_op(&mut rx).await;
     assert!(!server.root.join("newdir").exists());
 }
 
 async fn wait_sftp_op(rx: &mut UnboundedReceiver<AppEvent>) {
     loop {
-        if let AppEvent::SftpOpDone { ok, message } = recv_event(rx).await {
+        if let AppEvent::SftpOpDone {
+            session_id,
+            ok,
+            message,
+        } = recv_event(rx).await
+        {
+            assert_eq!(session_id, 1);
             assert!(ok, "sftp op failed: {message}");
             return;
         }

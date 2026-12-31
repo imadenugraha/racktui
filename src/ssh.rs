@@ -43,6 +43,11 @@ impl client::Handler for SshHandler {
             return Ok(true);
         }
         let mismatch = verdict == HostKeyVerdict::Mismatch;
+        let trusted_fingerprint = self
+            .known
+            .iter()
+            .find(|k| k.address == self.address && k.port == self.port)
+            .map(|k| k.fingerprint.clone());
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self.app_tx.send(AppEvent::HostKeyPrompt {
             host_label: self.host_label.clone(),
@@ -50,6 +55,7 @@ impl client::Handler for SshHandler {
             port: self.port,
             key_type,
             fingerprint,
+            trusted_fingerprint,
             mismatch,
             reply: reply_tx,
         });

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
+use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
@@ -26,14 +27,38 @@ pub async fn open_sftp(handle: &Arc<Handle<SshHandler>>) -> Result<SftpSession> 
         .map_err(|e| anyhow!("start sftp session: {e}"))
 }
 
-pub fn spawn_connect(host: Host, key: Option<SshKeyRecord>, known: Vec<KnownHost>, tx: EventTx) {
+pub fn spawn_disconnect(handle: Arc<Handle<SshHandler>>) {
+    tokio::spawn(async move {
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "sftp disconnected", "en")
+            .await;
+    });
+}
+
+pub fn spawn_connect(
+    session_id: u64,
+    old_handle: Option<Arc<Handle<SshHandler>>>,
+    host: Host,
+    key: Option<SshKeyRecord>,
+    known: Vec<KnownHost>,
+    tx: EventTx,
+) {
     let host_id = host.id.clone();
     tokio::spawn(async move {
+        if let Some(old) = old_handle {
+            let _ = old
+                .disconnect(Disconnect::ByApplication, "sftp disconnected", "en")
+                .await;
+        }
         let result = match ssh::connect(&host, key.as_ref(), &known, tx.clone(), None).await {
             Ok(h) => Ok(h),
             Err(e) => Err(format!("{e:#}")),
         };
-        let _ = tx.send(AppEvent::SftpConnected { host_id, result });
+        let _ = tx.send(AppEvent::SftpConnected {
+            session_id,
+            host_id,
+            result,
+        });
     });
 }
 
@@ -70,11 +95,17 @@ fn sort_entries(entries: &mut [FileEntry]) {
     });
 }
 
-pub fn spawn_list_remote(handle: Arc<Handle<SshHandler>>, path: String, tx: EventTx) {
+pub fn spawn_list_remote(
+    session_id: u64,
+    handle: Arc<Handle<SshHandler>>,
+    path: String,
+    tx: EventTx,
+) {
     tokio::spawn(async move {
         match list_remote_inner(&handle, &path).await {
             Ok((resolved, entries)) => {
                 let _ = tx.send(AppEvent::SftpListed {
+                    session_id,
                     path: resolved,
                     entries: Some(entries),
                     error: None,
@@ -82,6 +113,7 @@ pub fn spawn_list_remote(handle: Arc<Handle<SshHandler>>, path: String, tx: Even
             }
             Err(e) => {
                 let _ = tx.send(AppEvent::SftpListed {
+                    session_id,
                     path,
                     entries: None,
                     error: Some(format!("{e:#}")),
@@ -126,6 +158,7 @@ pub async fn remote_exists(handle: &Arc<Handle<SshHandler>>, path: &str) -> Resu
 }
 
 pub fn spawn_check_upload(
+    session_id: u64,
     handle: Arc<Handle<SshHandler>>,
     local_path: String,
     remote_path: String,
@@ -135,6 +168,7 @@ pub fn spawn_check_upload(
         match remote_exists(&handle, &remote_path).await {
             Ok(exists) => {
                 let _ = tx.send(AppEvent::UploadCheck {
+                    session_id,
                     local_path,
                     remote_path,
                     exists,
@@ -143,6 +177,7 @@ pub fn spawn_check_upload(
             }
             Err(e) => {
                 let _ = tx.send(AppEvent::UploadCheck {
+                    session_id,
                     local_path,
                     remote_path,
                     exists: false,
@@ -154,6 +189,7 @@ pub fn spawn_check_upload(
 }
 
 pub fn spawn_download(
+    session_id: u64,
     handle: Arc<Handle<SshHandler>>,
     remote_path: String,
     local_path: String,
@@ -161,10 +197,12 @@ pub fn spawn_download(
     tx: EventTx,
 ) {
     tokio::spawn(async move {
-        let res = download_inner(&handle, &remote_path, &local_path, &cancel, &tx).await;
+        let res =
+            download_inner(session_id, &handle, &remote_path, &local_path, &cancel, &tx).await;
         match res {
             Ok(()) => {
                 let _ = tx.send(AppEvent::TransferDone {
+                    session_id,
                     ok: true,
                     message: format!("downloaded {}", local_path),
                 });
@@ -172,6 +210,7 @@ pub fn spawn_download(
             Err(e) => {
                 let _ = std::fs::remove_file(&local_path);
                 let _ = tx.send(AppEvent::TransferDone {
+                    session_id,
                     ok: false,
                     message: format!("{e:#}"),
                 });
@@ -181,6 +220,7 @@ pub fn spawn_download(
 }
 
 async fn download_inner(
+    session_id: u64,
     handle: &Arc<Handle<SshHandler>>,
     remote_path: &str,
     local_path: &str,
@@ -198,7 +238,11 @@ async fn download_inner(
         .with_context(|| format!("create local {local_path}"))?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
-    let _ = tx.send(AppEvent::TransferProgress { bytes: 0, total });
+    let _ = tx.send(AppEvent::TransferProgress {
+        session_id,
+        bytes: 0,
+        total,
+    });
     loop {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
@@ -215,13 +259,18 @@ async fn download_inner(
             .await
             .with_context(|| format!("write local {local_path}"))?;
         done += n as u64;
-        let _ = tx.send(AppEvent::TransferProgress { bytes: done, total });
+        let _ = tx.send(AppEvent::TransferProgress {
+            session_id,
+            bytes: done,
+            total,
+        });
     }
     local.flush().await?;
     Ok(())
 }
 
 pub fn spawn_upload(
+    session_id: u64,
     handle: Arc<Handle<SshHandler>>,
     local_path: String,
     remote_path: String,
@@ -229,10 +278,11 @@ pub fn spawn_upload(
     tx: EventTx,
 ) {
     tokio::spawn(async move {
-        let res = upload_inner(&handle, &local_path, &remote_path, &cancel, &tx).await;
+        let res = upload_inner(session_id, &handle, &local_path, &remote_path, &cancel, &tx).await;
         match res {
             Ok(()) => {
                 let _ = tx.send(AppEvent::TransferDone {
+                    session_id,
                     ok: true,
                     message: format!("uploaded {}", remote_path),
                 });
@@ -242,6 +292,7 @@ pub fn spawn_upload(
                     let _ = sftp.remove_file(&remote_path).await;
                 }
                 let _ = tx.send(AppEvent::TransferDone {
+                    session_id,
                     ok: false,
                     message: format!("{e:#}"),
                 });
@@ -251,6 +302,7 @@ pub fn spawn_upload(
 }
 
 async fn upload_inner(
+    session_id: u64,
     handle: &Arc<Handle<SshHandler>>,
     local_path: &str,
     remote_path: &str,
@@ -271,7 +323,11 @@ async fn upload_inner(
         .map_err(|e| anyhow!("open remote {remote_path}: {e}"))?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
-    let _ = tx.send(AppEvent::TransferProgress { bytes: 0, total });
+    let _ = tx.send(AppEvent::TransferProgress {
+        session_id,
+        bytes: 0,
+        total,
+    });
     loop {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
@@ -288,7 +344,11 @@ async fn upload_inner(
             .await
             .map_err(|e| anyhow!("write remote: {e}"))?;
         done += n as u64;
-        let _ = tx.send(AppEvent::TransferProgress { bytes: done, total });
+        let _ = tx.send(AppEvent::TransferProgress {
+            session_id,
+            bytes: done,
+            total,
+        });
     }
     remote
         .flush()
@@ -304,7 +364,7 @@ pub enum SftpOp {
     Rename(String, String),
 }
 
-pub fn spawn_op(handle: Arc<Handle<SshHandler>>, op: SftpOp, tx: EventTx) {
+pub fn spawn_op(session_id: u64, handle: Arc<Handle<SshHandler>>, op: SftpOp, tx: EventTx) {
     tokio::spawn(async move {
         let result: Result<String> = async {
             let sftp = open_sftp(&handle).await?;
@@ -337,6 +397,7 @@ pub fn spawn_op(handle: Arc<Handle<SshHandler>>, op: SftpOp, tx: EventTx) {
         }
         .await;
         let _ = tx.send(AppEvent::SftpOpDone {
+            session_id,
             ok: result.is_ok(),
             message: match result {
                 Ok(m) => m,

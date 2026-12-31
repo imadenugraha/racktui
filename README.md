@@ -12,9 +12,10 @@ Racktui diciptakan sebagai tools pribadi untuk mengelola server tanpa menyerahka
 - Manajemen **Host**: folder, tag, filter/pencarian, password atau SSH key, dan verifikasi **Known Host**.
 - Manajemen **Key**: generate atau import pasangan kunci SSH, reveal, dan copy public/private key.
 - **Tunnel** SSH: local, remote, dan dynamic (SOCKS5), start/stop manual.
-- **File Transfer** SFTP dengan pane lokal dan remote.
-- Terminal SSH multi-tab di dalam TUI dengan prefix `Ctrl+B`.
+- **File Transfer** SFTP dengan pane lokal dan remote, plus disconnect manual (`Ctrl+D` atau tombol `Disconnect`).
+- Terminal SSH multi-tab di dalam TUI: tab `UI` di top bar (klik atau `Ctrl+B u`) untuk kembali ke UI, tab terminal tetap terbuka saat sesi disconnect.
 - **Export**/**Import** Vault terenkripsi dengan passphrase terpisah.
+- **Backup Code** tampil di kartu tercenter; kode bisa dipilih, dicopy satu per satu (`c`) atau semua (`a`), dengan auto-clear clipboard 2 menit.
 - Auto-lock, single-instance lock, atomic write mode `0600`, dan pembersihan clipboard otomatis 2 menit setelah copy terakhir serta segera saat lock/keluar.
 
 ## Prasyarat
@@ -100,7 +101,7 @@ Mode CLI berjalan tanpa TTY dan tanpa menginisialisasi terminal atau membuat/mem
 
 ## Penggunaan
 
-Saat pertama kali dijalankan, Racktui membuat Vault baru. Masukkan Master Password (minimal 12 karakter), lalu simpan 10 Backup Code yang ditampilkan—kode hanya ditampilkan sekali dan Master Password tidak bisa dipulihkan.
+Saat pertama kali dijalankan, Racktui membuat Vault baru. Masukkan Master Password (minimal 12 karakter) lewat keyboard, Ctrl+V/clipboard, atau Generate password kuat, lalu simpan 10 Backup Code yang ditampilkan di kartu tercenter—kode hanya ditampilkan sekali, bisa dicopy per kode (`c`) atau semua (`a`), dan Master Password tidak bisa dipulihkan.
 
 ### Data dan Konfigurasi
 
@@ -118,23 +119,26 @@ Konfigurasi default (`config.toml`):
 ```toml
 auto_lock_secs = 300
 mouse = true
-theme = "default"
+theme = "github-dark"
 ```
 
 - `auto_lock_secs`: detik idle sebelum Vault terkunci; `0` menonaktifkan auto-lock.
 - `mouse`: aktif/nonaktifkan dukungan mouse.
-- `theme`: `default`, `green`, `blue`, `magenta`, `yellow`, atau `mono`.
+- `theme`: `github-dark` (default) atau `github-white`; palet memakai warna RGB eksplisit agar kontras tidak bergantung tema terminal. Nilai lama/unknown jatuh ke `github-dark`.
 
 ### Shortcut
 
 Shortcut lengkap bisa dilihat kapan saja dengan `?` di dalam aplikasi.
 
 - **Global:** `1`–`4` pindah modul, `Ctrl+L` lock, `p` ganti password, `Ctrl+E` export, `?` help, `q` quit.
+- **Master Password:** ketik langsung, `Ctrl+V` atau tombol `Paste [Ctrl+V]` untuk tempel dari clipboard, `Ctrl+G` atau `Generate [Ctrl+G]` password kuat 20 karakter, `Ctrl+Y` atau `Copy [Ctrl+Y]` hasil generate, `Ctrl+B` `Use backup code [Ctrl+B]`, `Ctrl+I` `Import vault [Ctrl+I]`, `Ctrl+Q` `Quit [Ctrl+Q]`; Enter tidak pernah mengonfirmasi delete/trust, hanya `y`/`Y`.
+- **Change Password:** `p` membuka overlay; tombol `Paste [Ctrl+V]`, `Generate [Ctrl+G]`, `Copy [Ctrl+Y]` dengan shortcut yang sama, `Enter` lanjut, `Esc` batal.
+- **Form:** kolom teks/password (termasuk address Host) menerima `Ctrl+V`, terminal paste `Ctrl+Shift+V`, atau tombol `Paste [Ctrl+V]`.
 - **Hosts:** `Enter` connect, `s` SFTP, `n` baru, `e` edit, `d` hapus, `f` folder, `/` filter, `r` reveal/rename, `y` copy password.
 - **Keys:** `n` generate, `i` import, `r` reveal, `c` copy public, `y` copy private, `d` hapus.
 - **Tunnels:** `Enter`/`Space` start/stop, `n` baru, `e` edit, `d` hapus.
-- **Transfer:** `Tab` pane, `Enter` buka/transfer, `u` upload, `d` download, `m` mkdir, `r` rename, `x` hapus, `c` connect, `Esc` batal.
-- **Terminal:** `Ctrl+B n`/`p` atau `1`–`9` pindah tab, `Ctrl+B u` kembali ke UI, `Ctrl+B q` tutup tab, `Ctrl+B l` lock.
+- **Transfer:** `Tab` pane, `Enter` buka/transfer, `u` upload, `d` download, `m` mkdir, `r` rename, `x` hapus, `c` connect, `Ctrl+D`/tombol `Disconnect` putus SFTP, `Esc` batal.
+- **Terminal:** `Ctrl+B n`/`p` atau `1`–`9` pindah tab, `Ctrl+B u` atau klik tab `UI` di top bar kembali ke UI, `Ctrl+B q` tutup tab, `Ctrl+B l` lock. Disconnect tidak otomatis kembali ke UI; tab tetap di terminal view dengan banner sesi tertutup.
 
 ## Testing dan Pengembangan
 
@@ -144,7 +148,7 @@ make fmt-check
 make clippy
 ```
 
-Test integrasi ada di `tests/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`, `clipboard`).
+Test integrasi ada di `tests/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`, `clipboard`, `app`, `forms`, `ui_events`).
 
 Dokumentasi proyek:
 
