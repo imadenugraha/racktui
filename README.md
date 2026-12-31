@@ -124,7 +124,27 @@ theme = "github-dark"
 
 - `auto_lock_secs`: detik idle sebelum Vault terkunci; `0` menonaktifkan auto-lock.
 - `mouse`: aktif/nonaktifkan dukungan mouse.
-- `theme`: `github-dark` (default) atau `github-white`; palet memakai warna RGB eksplisit agar kontras tidak bergantung tema terminal. Nilai lama/unknown jatuh ke `github-dark`.
+- `theme`: pilih `github-dark` (default) atau `github-white`; detail di bagian [Tema](#tema).
+
+### Tema
+
+Racktui menyediakan dua palet warna RGB eksplisit agar kontras UI tidak bergantung pada tema terminal:
+
+| Tema | Cocok untuk terminal | Palet utama |
+|---|---|---|
+| `github-dark` (default) | gelap | background `#0D1117`, surface `#161B22`, border `#30363D`, teks `#E6EDF3`, muted `#8B949E`, aksen `#58A6FF` |
+| `github-white` | terang | background `#FFFFFF`, surface `#F6F8FA`, border `#D0D7DE`, teks `#1F2328`, muted `#57606A`, aksen `#0969DA` |
+
+Contoh mengganti tema di `~/.config/racktui/config.toml`:
+
+```toml
+theme = "github-white"
+```
+
+- Tema berlaku untuk top bar, panel, form/modal, status bar, Backup Code card, banner sesi terminal, dan default warna Terminal View.
+- Nilai `theme` yang tidak dikenal atau nilai lama seperti `default`/`green` jatuh ke `github-dark`.
+- Restart Racktui setelah mengubah `config.toml` agar tema baru terbaca.
+- Kontras teks utama dan kontrol pada kedua tema memenuhi WCAG AA (≥ 4.5:1).
 
 ### Shortcut
 
