@@ -98,6 +98,10 @@ Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan
 
 `make deb-check` menjalankan `scripts/verify_deb.py`: memeriksa field metadata (`Package`, `Version`, `Architecture`, `Maintainer`, `Section`, `Priority`, `Description`, `Depends` termasuk `libc6` dan `libgcc-s1`), nama artefak `racktui_<version>_<arch>.deb`, isi paket (termasuk `changelog.Debian.gz` opsional), mode/owner root untuk file dan direktori (755, tanpa setuid/setgid), ketiadaan config/Vault/maintainer script, library `NEEDED` binary terhadap `Depends` (tanpa OpenSSL/Rust), serta perilaku `racktui --version`/`--help` tanpa TTY dan tanpa membuat direktori XDG. `make deb-check-container` menjalankan `scripts/verify_deb_container.sh`: pertama menjalankan `cargo test --locked --all-targets` di Debian 12 (`rust:1.89.0-bookworm`), memverifikasi `.deb` terhadap `Cargo.toml` sebagai sumber ekspektasi independen (versi, revisi, maintainer) plus arsitektur host, lalu di container bersih `debian:bookworm` dan `debian:trixie`: `apt-get install` dari repository resmi, cek metadata terpasang/isi/permission, uji CLI tanpa TTY dengan HOME/XDG pengguna yang sudah ada, PTY smoke run sampai layar setup `Create your vault`, lalu `apt-get remove` dan `apt-get purge` serta memastikan file state XDG pengguna (`~/.config/racktui/config.toml`, `~/.local/share/racktui/vault`, sentinel) tetap utuh.
 
+### GitHub Releases
+
+Push tag yang cocok dengan versi `Cargo.toml` (contoh `v0.1.0` untuk versi `0.1.0`) untuk memicu workflow Release. Workflow membangun binary release, membungkusnya menjadi `racktui-v0.1.0-<target>.tar.gz` yang berisi binary `racktui`, mengunggahnya sebagai artifact workflow, lalu melampirkannya ke GitHub Release. Tag yang tidak cocok dengan versi package akan gagal sebelum build. Release juga bisa dijalankan manual lewat `workflow_dispatch` dengan input tag yang sudah ada. Workflow hanya memakai `contents: write` di job publish, action di-pin full SHA, dan tidak memakai `pull_request_target` atau secret repositori.
+
 ### CLI
 
 - `racktui` tanpa argumen menjalankan TUI (butuh TTY).

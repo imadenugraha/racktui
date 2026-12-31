@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (for example v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Validate release tag and lockfile
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "release tag is empty" >&2
+            exit 1
+          fi
+          case "${RELEASE_TAG}" in
+            v*) ;;
+            *)
+              echo "release tag must start with 'v': ${RELEASE_TAG}" >&2
+              exit 1
+              ;;
+          esac
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "${RELEASE_TAG}" != "v${version}" ]; then
+            echo "release tag ${RELEASE_TAG} does not match Cargo.toml version ${version}" >&2
+            exit 1
+          fi
+          cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          rustup default 1.89.0
+          rustc --version
+          cargo --version
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release binary and tar.gz
+        id: package
+        run: |
+          set -euo pipefail
+          cargo build --locked --release
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          archive="racktui-${RELEASE_TAG}-${target}.tar.gz"
+          test -x target/release/racktui
+          mkdir -p dist
+          tar -czf "dist/${archive}" -C target/release racktui
+          mkdir -p dist/verify
+          tar -xzf "dist/${archive}" -C dist/verify
+          test -x dist/verify/racktui
+          dist/verify/racktui --version
+          rm -rf dist/verify
+          {
+            echo "archive=${archive}"
+            echo "target=${target}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: racktui-release
+          path: dist/${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release with tar.gz asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          archive="${{ steps.package.outputs.archive }}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "dist/${archive}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "dist/${archive}" \
+              --title "racktui ${RELEASE_TAG}" \
+              --generate-notes
+          fi

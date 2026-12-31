@@ -44,6 +44,7 @@ Spec-Driven Development rule for this repository:
 - [0013-master-password-entry.md](0013-master-password-entry.md) — keyboard entry, clipboard paste, strong password generation
 - [0014-ascii-art.md](0014-ascii-art.md) — centered RACKTUI ASCII wordmark on lock/setup screens and README
 - [0015-lock-hint-fit.md](0015-lock-hint-fit.md) — full hint text and 2-line wrap in lock modals
+- [0016-github-releases.md](0016-github-releases.md) — tag/manual GitHub Release workflow with tar.gz binary asset
 
 ## Adding a change
 
