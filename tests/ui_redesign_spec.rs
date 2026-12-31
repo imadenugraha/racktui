@@ -11,12 +11,14 @@ use racktui::app::{
 };
 use racktui::clipboard::{ClipboardBackend, ClipboardService, SystemClock};
 use racktui::crypto::create_vault;
-use racktui::forms::{ClickAction, PendingTransfer, UiCommand};
+use racktui::forms::{ClickAction, PendingTransfer, SecretInput, UiCommand};
 use racktui::model::VaultData;
 use racktui::storage::{Config, Paths};
 use racktui::ui_events::{AppEvent, FileEntry};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
 use tokio::sync::mpsc;
 
 #[derive(Default)]
@@ -192,6 +194,606 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
 
 fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     haystack.to_lowercase().find(&needle.to_lowercase())
+}
+
+const WORDMARK: [&str; 5] = [
+    r" ____       _      ____   _  __  _____   _   _   ___",
+    r"|  _ \     / \    / ___| | |/ / |_   _| | | | | |_ _|",
+    r"| |_) |   / _ \  | |     | ' /    | |   | | | |  | |",
+    r"|  _ <   / ___ \ | |___  | . \    | |   | |_| |  | |",
+    r"|_| \_\ /_/   \_\  \____| |_|\_\   |_|    \___/  |___|",
+];
+fn wordmark_width() -> usize {
+    WORDMARK
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
+fn has_wordmark(rows: &[String]) -> bool {
+    WORDMARK
+        .iter()
+        .all(|line| rows.iter().any(|row| row.contains(line)))
+}
+
+fn rows_of(terminal: &Terminal<TestBackend>, height: u16) -> Vec<String> {
+    (0..height)
+        .map(|y| buffer_row(terminal.backend().buffer(), y))
+        .collect()
+}
+
+fn find_row(rows: &[String], needle: &str) -> usize {
+    rows.iter()
+        .position(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("missing {needle:?} in rows:\n{rows:#?}"))
+}
+
+fn text_col(row: &str, needle: &str) -> usize {
+    let byte = row
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing {needle:?} in row {row:?}"));
+    row[..byte].chars().count()
+}
+
+fn assert_click_zones_disjoint_in_bounds(zones: &[(Rect, ClickAction)], width: u16, height: u16) {
+    for (rect, _) in zones {
+        assert!(
+            rect.x + rect.width <= width && rect.y + rect.height <= height,
+            "click zone out of bounds: {rect:?} in {width}x{height}"
+        );
+    }
+    for (i, (a, _)) in zones.iter().enumerate() {
+        for (b, _) in zones.iter().skip(i + 1) {
+            let overlap = a.x < b.x + b.width
+                && b.x < a.x + a.width
+                && a.y < b.y + b.height
+                && b.y < a.y + a.height;
+            assert!(!overlap, "click zones overlap: {a:?} and {b:?}");
+        }
+    }
+}
+
+struct LockCase {
+    name: &'static str,
+    lock: LockUi,
+    modal_title: &'static str,
+}
+
+fn lock_cases() -> Vec<LockCase> {
+    vec![
+        LockCase {
+            name: "Password",
+            lock: LockUi::Password {
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "Master password",
+        },
+        LockCase {
+            name: "SetupEnter",
+            lock: LockUi::SetupEnter {
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "New master password (min 12 chars)",
+        },
+        LockCase {
+            name: "SetupConfirm",
+            lock: LockUi::SetupConfirm {
+                first: "x".into(),
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "Confirm master password",
+        },
+        LockCase {
+            name: "BackupEnter",
+            lock: LockUi::BackupEnter {
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "Backup Code",
+        },
+        LockCase {
+            name: "BackupNew",
+            lock: LockUi::BackupNew {
+                data: VaultData::default(),
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "New master password (min 12 chars)",
+        },
+        LockCase {
+            name: "BackupConfirm",
+            lock: LockUi::BackupConfirm {
+                data: VaultData::default(),
+                first: "x".into(),
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "Confirm new master password",
+        },
+        LockCase {
+            name: "ImportPath",
+            lock: LockUi::ImportPath {
+                input: String::new(),
+                error: None,
+            },
+            modal_title: "Path to export file",
+        },
+        LockCase {
+            name: "ImportPassphrase",
+            lock: LockUi::ImportPassphrase {
+                path: "x".into(),
+                input: String::new(),
+                error: None,
+            },
+            modal_title: "Export passphrase",
+        },
+        LockCase {
+            name: "ImportNew",
+            lock: LockUi::ImportNew {
+                data: VaultData::default(),
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "New master password (min 12 chars)",
+        },
+        LockCase {
+            name: "ImportConfirm",
+            lock: LockUi::ImportConfirm {
+                data: VaultData::default(),
+                first: "x".into(),
+                secret: SecretInput::default(),
+                error: None,
+            },
+            modal_title: "Confirm new master password",
+        },
+        LockCase {
+            name: "ImportReplace",
+            lock: LockUi::ImportReplace {
+                data: VaultData::default(),
+                password: "x".into(),
+                backup: None,
+                error: None,
+            },
+            modal_title: "Replace Vault?",
+        },
+    ]
+}
+
+fn lock_screen_title(lock: &LockUi) -> &'static str {
+    match lock {
+        LockUi::Password { .. } => "Vault is locked",
+        LockUi::SetupEnter { .. } | LockUi::SetupConfirm { .. } => "Create your vault",
+        LockUi::BackupEnter { .. } | LockUi::BackupNew { .. } | LockUi::BackupConfirm { .. } => {
+            "Unlock with backup code"
+        }
+        LockUi::ImportPath { .. }
+        | LockUi::ImportPassphrase { .. }
+        | LockUi::ImportNew { .. }
+        | LockUi::ImportConfirm { .. }
+        | LockUi::ImportReplace { .. } => "Import vault",
+    }
+}
+
+#[test]
+fn ascii_art_renders_centered_on_lock_screen() {
+    let dir = TestDir::new("ascii-centered");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+    let width = wordmark_width();
+    let art_x = (100 - width as u16) / 2;
+    let art_x_usize = art_x as usize;
+
+    for case in lock_cases() {
+        let name = case.name;
+        let modal_title = case.modal_title;
+        let screen_title = lock_screen_title(&case.lock);
+        app.mode = Mode::Lock(case.lock);
+        let terminal = draw(&mut app, 100, 30);
+        let rows = rows_of(&terminal, 30);
+        assert!(
+            has_wordmark(&rows),
+            "{name}: wordmark lines missing: {rows:#?}"
+        );
+
+        for (i, line) in WORDMARK.iter().enumerate() {
+            let y = 4 + i;
+            let actual: String = rows[y].chars().skip(art_x_usize).take(width).collect();
+            let expected = format!("{line:<width$}");
+            assert_eq!(
+                actual, expected,
+                "{name}: wordmark row {y} not centered at x={art_x}: {:?}",
+                rows[y]
+            );
+        }
+        for y in 4..=8 {
+            let chars: Vec<char> = rows[y].chars().collect();
+            for x in 1..99 {
+                if x < art_x_usize || x >= art_x_usize + width {
+                    assert_eq!(
+                        chars[x], ' ',
+                        "{name}: row {y} has non-art content at x={x}: {:?}",
+                        rows[y]
+                    );
+                }
+            }
+        }
+        let separator: String = rows[9].chars().skip(1).take(98).collect();
+        assert!(
+            separator.chars().all(|c| c == ' '),
+            "{name}: row 9 must be a blank separator: {:?}",
+            rows[9]
+        );
+        assert!(
+            rows[10].contains(modal_title),
+            "{name}: modal title {modal_title:?} missing at row 10: {:?}",
+            rows[10]
+        );
+        assert!(
+            !rows[..10].iter().any(|row| row.contains(modal_title)),
+            "{name}: modal title must not appear above row 10"
+        );
+        assert!(
+            rows[1].contains(screen_title),
+            "{name}: screen title {screen_title:?} missing at row 1"
+        );
+        let expected_title_col = 2 + (96 - screen_title.chars().count()) / 2;
+        assert!(
+            text_col(&rows[1], screen_title).abs_diff(expected_title_col) <= 1,
+            "{name}: screen title not centered: {:?}",
+            rows[1]
+        );
+        assert_click_zones_disjoint_in_bounds(&app.click_zones, 100, 30);
+
+        if name == "Password" {
+            let cell = terminal.backend().buffer().cell((art_x + 1, 4)).unwrap();
+            assert_eq!(cell.fg, Color::Rgb(0x58, 0xa6, 0xff));
+            assert_eq!(cell.bg, Color::Rgb(0x0d, 0x11, 0x17));
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+
+        if name == "ImportReplace" {
+            assert!(rows[10].contains("Replace Vault?"));
+            assert!(rows.iter().any(|row| row.contains("Replace Vault [y]")));
+            assert!(rows.iter().any(|row| row.contains("Cancel [Esc]")));
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("Import will replace the current Vault."))
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| row
+                        .contains("Rollback: copy the backup file back to the Vault path."))
+            );
+            assert!(
+                app.click_zones
+                    .iter()
+                    .any(|(_, action)| matches!(action, ClickAction::LockReplaceConfirm))
+            );
+            assert!(
+                app.click_zones
+                    .iter()
+                    .any(|(_, action)| matches!(action, ClickAction::LockCancel))
+            );
+        }
+    }
+}
+
+#[test]
+fn ascii_art_hides_at_minimum_viewport_without_covering_controls() {
+    let dir = TestDir::new("ascii-min");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+
+    for case in lock_cases() {
+        let name = case.name;
+        app.mode = Mode::Lock(case.lock);
+        let terminal = draw(&mut app, 72, 20);
+        let rows = rows_of(&terminal, 20);
+        assert!(
+            !has_wordmark(&rows),
+            "{name}: wordmark must hide at 72x20: {rows:#?}"
+        );
+        assert!(
+            !rows.iter().any(|row| row.contains('…')),
+            "{name}: controls truncated at 72x20: {rows:#?}"
+        );
+        assert_click_zones_disjoint_in_bounds(&app.click_zones, 72, 20);
+
+        match name {
+            "Password" => {
+                let hint = "Type or Paste | Enter: unlock | Ctrl+B backup | Ctrl+I import";
+                let title_row = find_row(&rows, "Vault is locked");
+                let modal_row = find_row(&rows, "Master password");
+                let field_row = find_row(&rows, "> type or Ctrl+V paste");
+                let hint_row = find_row(&rows, hint);
+                let paste_row = find_row(&rows, "Paste [Ctrl+V]");
+                let backup_row = find_row(&rows, "Use backup code [Ctrl+B]");
+                let import_row = find_row(&rows, "Import vault [Ctrl+I]");
+                let quit_row = find_row(&rows, "Quit [Ctrl+Q]");
+                assert_ne!(title_row, modal_row);
+                assert_ne!(title_row, field_row);
+                assert_ne!(modal_row, field_row);
+                assert_ne!(field_row, hint_row);
+                for (label, row) in [
+                    ("title", title_row),
+                    ("modal", modal_row),
+                    ("field", field_row),
+                ] {
+                    for (button, button_row) in [
+                        ("Paste", paste_row),
+                        ("backup", backup_row),
+                        ("import", import_row),
+                        ("Quit", quit_row),
+                    ] {
+                        assert_ne!(row, button_row, "Password {label} overlaps {button}");
+                    }
+                }
+                for (button, button_row) in [
+                    ("Paste", paste_row),
+                    ("backup", backup_row),
+                    ("import", import_row),
+                    ("Quit", quit_row),
+                ] {
+                    assert_ne!(hint_row, button_row, "Password hint overlaps {button}");
+                }
+            }
+            "SetupEnter" => {
+                let title_row = find_row(&rows, "Create your vault");
+                let modal_row = find_row(&rows, "New master password (min 12 chars)");
+                let field_row = find_row(&rows, "> type or Ctrl+V paste");
+                let generate_row = find_row(&rows, "Generate [Ctrl+G]");
+                let quit_row = find_row(&rows, "Quit [Ctrl+Q]");
+                let paste_row = find_row(&rows, "Paste [Ctrl+V]");
+                assert_ne!(title_row, modal_row);
+                assert_ne!(title_row, field_row);
+                assert_ne!(modal_row, field_row);
+                for (name, row) in [
+                    ("Generate", generate_row),
+                    ("Quit", quit_row),
+                    ("Paste", paste_row),
+                ] {
+                    assert_ne!(title_row, row, "SetupEnter title overlaps {name}");
+                    assert_ne!(modal_row, row, "SetupEnter modal overlaps {name}");
+                    assert_ne!(field_row, row, "SetupEnter field overlaps {name}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn ascii_art_uses_active_theme_and_ascii_only() {
+    let dir = TestDir::new("ascii-theme");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+    app.mode = Mode::Lock(LockUi::Password {
+        secret: SecretInput::default(),
+        error: None,
+    });
+
+    let width = wordmark_width();
+    let art_x = ((100 - width as u16) / 2) as usize;
+    let dark = draw(&mut app, 100, 30);
+    let dark_rows = rows_of(&dark, 30);
+    assert!(has_wordmark(&dark_rows));
+    for line in WORDMARK {
+        assert!(line.is_ascii());
+    }
+
+    app.config.theme = "github-white".into();
+    let light = draw(&mut app, 100, 30);
+    let light_rows = rows_of(&light, 30);
+    assert!(has_wordmark(&light_rows));
+    assert_eq!(dark_rows[4..=8], light_rows[4..=8]);
+
+    let dark_accent = Color::Rgb(0x58, 0xa6, 0xff);
+    let dark_bg = Color::Rgb(0x0d, 0x11, 0x17);
+    let light_accent = Color::Rgb(0x09, 0x69, 0xda);
+    let light_bg = Color::Rgb(0xff, 0xff, 0xff);
+
+    for y in 4..=8u16 {
+        let line = WORDMARK[(y - 4) as usize];
+        let line_width = line.chars().count();
+        for x in art_x..art_x + width {
+            let dark_cell = dark.backend().buffer().cell((x as u16, y)).unwrap();
+            let light_cell = light.backend().buffer().cell((x as u16, y)).unwrap();
+            assert!(
+                dark_cell.symbol().is_ascii() && light_cell.symbol().is_ascii(),
+                "non-ASCII art cell at ({x},{y}): {:?} / {:?}",
+                dark_cell.symbol(),
+                light_cell.symbol()
+            );
+            assert_eq!(dark_cell.symbol(), light_cell.symbol());
+            if x - art_x < line_width {
+                let expected: String = line.chars().nth(x - art_x).unwrap().to_string();
+                assert_eq!(dark_cell.symbol(), expected, "art glyph at ({x},{y})");
+                assert_eq!(dark_cell.fg, dark_accent);
+                assert_eq!(dark_cell.bg, dark_bg);
+                assert!(dark_cell.modifier.contains(Modifier::BOLD));
+                assert_eq!(light_cell.fg, light_accent);
+                assert_eq!(light_cell.bg, light_bg);
+                assert!(light_cell.modifier.contains(Modifier::BOLD));
+            } else {
+                assert_eq!(dark_cell.symbol(), " ");
+                assert_eq!(dark_cell.bg, dark_bg);
+                assert_eq!(light_cell.bg, light_bg);
+            }
+        }
+        let dark_art: String = dark_rows[y as usize]
+            .chars()
+            .skip(art_x)
+            .take(width)
+            .collect();
+        let light_art: String = light_rows[y as usize]
+            .chars()
+            .skip(art_x)
+            .take(width)
+            .collect();
+        let expected = format!("{:<width$}", line);
+        assert_eq!(dark_art, expected, "art row {y}");
+        assert_eq!(light_art, expected, "art row {y}");
+    }
+    assert_eq!(
+        dark_rows
+            .iter()
+            .filter(|row| WORDMARK.iter().any(|line| row.contains(line)))
+            .count(),
+        WORDMARK.len()
+    );
+}
+
+#[test]
+fn ascii_art_respects_lock_scope() {
+    let dir = TestDir::new("ascii-scope");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+
+    let (unlocked, codes) = unlocked_data();
+    app.mode = Mode::ShowCodes(CodesUi::new(codes, unlocked));
+    let terminal = draw(&mut app, 100, 30);
+    let rows = rows_of(&terminal, 30);
+    assert!(!has_wordmark(&rows));
+
+    let (unlocked, _) = unlocked_data();
+    let main = main_mode(&mut app, unlocked);
+    main.overlay = Overlay::None;
+    let terminal = draw(&mut app, 100, 30);
+    let rows = rows_of(&terminal, 30);
+    assert!(!has_wordmark(&rows));
+
+    let main = match &mut app.mode {
+        Mode::Main(main) => main,
+        _ => unreachable!(),
+    };
+    main.overlay = Overlay::Help;
+    let terminal = draw(&mut app, 100, 30);
+    let rows = rows_of(&terminal, 30);
+    assert!(!has_wordmark(&rows));
+
+    let main = match &mut app.mode {
+        Mode::Main(main) => main,
+        _ => unreachable!(),
+    };
+    main.overlay = Overlay::None;
+    main.tabs.push(terminal_tab(1, "web-1 (deploy@10.0.0.5)"));
+    main.active_tab = Some(0);
+    main.terminal_focus = true;
+    let terminal = draw(&mut app, 100, 30);
+    let rows = rows_of(&terminal, 30);
+    assert!(!has_wordmark(&rows));
+
+    app.mode = Mode::Lock(LockUi::Password {
+        secret: SecretInput::default(),
+        error: None,
+    });
+    let terminal = draw(&mut app, 100, 30);
+    let rows = rows_of(&terminal, 30);
+    assert!(has_wordmark(&rows));
+    assert!(!app.click_zones.is_empty());
+    for (rect, _) in &app.click_zones {
+        for y in 4..=8u16 {
+            assert!(
+                y < rect.y || y >= rect.y + rect.height,
+                "click zone {rect:?} intersects art row {y}"
+            );
+        }
+    }
+    assert_click_zones_disjoint_in_bounds(&app.click_zones, 100, 30);
+}
+
+#[test]
+fn ascii_art_revalidates_on_resize() {
+    let dir = TestDir::new("ascii-resize");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+    app.mode = Mode::Lock(LockUi::Password {
+        secret: SecretInput::default(),
+        error: None,
+    });
+
+    for (width, height, visible) in [
+        (100, 30, true),
+        (100, 25, false),
+        (100, 26, true),
+        (72, 20, false),
+    ] {
+        let terminal = draw(&mut app, width, height);
+        let rows = rows_of(&terminal, height);
+        assert_eq!(
+            has_wordmark(&rows),
+            visible,
+            "wordmark visibility at {width}x{height}: {rows:#?}"
+        );
+        if visible {
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| WORDMARK.iter().any(|line| row.contains(line)))
+                    .count(),
+                WORDMARK.len(),
+                "wordmark rows at {width}x{height}"
+            );
+        } else {
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| WORDMARK.iter().any(|line| row.contains(line))),
+                "wordmark must be absent at {width}x{height}: {rows:#?}"
+            );
+        }
+        assert!(matches!(&app.mode, Mode::Lock(LockUi::Password { .. })));
+    }
+}
+
+#[test]
+fn readme_banner_matches_tui_wordmark() {
+    let readme = include_str!("../README.md");
+    assert!(
+        readme.starts_with("# Racktui\n\n```text\n"),
+        "README must open with the banner text block"
+    );
+    let joined = WORDMARK.join("\n");
+    assert!(
+        readme.contains(&format!("```text\n{joined}\n```")),
+        "README banner does not match TUI wordmark"
+    );
+    for line in WORDMARK {
+        assert!(
+            readme.contains(line),
+            "README missing wordmark line: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn lock_password_hint_fits_without_truncation() {
+    let dir = TestDir::new("lock-hint");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+    app.mode = Mode::Lock(LockUi::Password {
+        secret: SecretInput::default(),
+        error: None,
+    });
+    let terminal = draw(&mut app, 72, 20);
+    let rows: Vec<String> = (0..20)
+        .map(|y| buffer_row(terminal.backend().buffer(), y))
+        .collect();
+    let hint = "Type or Paste | Enter: unlock | Ctrl+B backup | Ctrl+I import";
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Enter: unlock"))
+        .expect("password hint line");
+    assert!(row.contains(hint), "truncated hint: {row:?}");
+    assert!(!row.contains('…'));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Use backup code [Ctrl+B]"))
+    );
+    assert!(rows.iter().any(|row| row.contains("Import vault [Ctrl+I]")));
 }
 
 #[test]

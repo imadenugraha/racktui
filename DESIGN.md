@@ -99,11 +99,12 @@ components:
 
 Racktui is a calm, utilitarian terminal console for one operator managing servers. The interface behaves like a well-lit control desk in a terminal: every cell is text-first, status is explicit, and the next action is visible without decoration. Hierarchy comes from panel borders, one accent color, bold weight, and filled selection/status bars rather than from depth or ornament.
 
-The voice is keyboard-first and honest. Mouse affordances mirror keyboard shortcuts instead of replacing them, errors and security boundaries are stated plainly, and visual restraint keeps Host, Key, Tunnel, Transfer, and terminal content readable at the minimum viewport. Visual anti-references: neon dashboard density, glassmorphism or web-card styling, gradients, shadows, illustrations, and decorative animation that competes with terminal output.
+The voice is keyboard-first and honest. Mouse affordances mirror keyboard shortcuts instead of replacing them, errors and security boundaries are stated plainly, and visual restraint keeps Host, Key, Tunnel, Transfer, and terminal content readable at the minimum viewport. Visual anti-references: neon dashboard density, glassmorphism or web-card styling, gradients, shadows, illustrations or decorative art beyond the canonical RACKTUI ASCII wordmark, and decorative animation that competes with terminal output.
 
 **Key Characteristics:**
 - Flat, rectilinear terminal geometry with single-line box borders.
 - One configurable accent color for focus, active selection, and primary action.
+- The canonical RACKTUI ASCII wordmark is the single brand exception: bold accent on theme background on Lock/setup screens and in the README.
 - Monospace-only typography with bold weight as the sole emphasis tool.
 - Explicit GitHub Dark and GitHub White RGB palettes independent of the host terminal theme.
 - Status and errors always visible in a full-width bottom bar.
@@ -128,7 +129,9 @@ Two complete palettes are available through `theme` in config: `github-dark` (de
 - **Secondary button** (`#EAEEF2` with text `#1F2328`), **Brand** (`#FFFFFF` with accent text), **Danger** (`#CF222E`, white text), **Warning** (`#9A6700`, white text), **Success** (`#1A7F37`).
 
 ### Named Rules
-**The One Accent Rule.** The active theme accent marks focus, active selection, primary actions, and modal framing only; all other structure uses the theme's background, surface, border, text, and muted tokens.
+**The One Accent Rule.** The active theme accent marks focus, active selection, primary actions, and modal framing only, except for the canonical RACKTUI ASCII wordmark under The Brand Wordmark Exception Rule; all other structure uses the theme's background, surface, border, text, and muted tokens.
+
+**The Brand Wordmark Exception Rule.** The canonical 5-row RACKTUI ASCII wordmark may use theme accent + bold on theme background above Lock/setup modals and in the README; no other decorative art uses accent.
 
 **The Explicit Palette Rule.** Paint the theme background before every panel and cleared modal; never rely on terminal default colors for Racktui chrome, so light and dark host terminals render the same contrast.
 
@@ -168,11 +171,13 @@ Pure rectilinear cell geometry. Panels, modals, and buttons are hard rectangles 
 - **Backup Codes Card:** One shared centered overlay (46x14 cells when space allows) for first-run setup, Backup Code rotation, Import, and Change Master Password; vertically and horizontally centered with the theme background cleared. Contains one muted hint line, ten selectable single-column code rows with a `>` marker and accent selection bar, a button row `Copy code [c]`, `Copy all [a]`, `Continue [Enter]`, and a one-line non-secret copy/error feedback area inside the card below the buttons.
 - **Status Bar:** Full-width 1-row footer. Normal state uses theme surface fill with theme text message and muted right-aligned hints; error state switches to danger fill with bold matching danger text and hides hints.
 - **Top Bar:** 1-row theme surface bar with a brand-backed accent bold block, a first-class clickable `UI` tab, and terminal tabs. When the UI owns focus the `UI` tab uses accent fill with bold accent text and terminal tabs use surface fill with text; when a terminal owns focus the `UI` tab uses surface fill and the active terminal tab is accent fill. Errored tabs use danger fill with matching danger text and `!`; closed tabs use background fill with muted text and `[closed]`. Brand and `UI` tab are both click targets returning to the UI.
+- **Lock ASCII Wordmark:** Canonical 5-row RACKTUI ASCII wordmark, at most 56 columns wide, centered directly above the input modal with one blank row between wordmark and modal. Appears only on Lock mode screens; hidden below 26 rows or width <54. Rendered accent bold on the theme background with ASCII characters only, no click zones, and no focus. The README uses the same block.
 - **Terminal View:** Embedded VT100 buffer rendered with the theme palette mapping: ANSI 0–15 and RGB colors stay as emitted, while terminal-default foreground/background resolve to the active theme text/background. Connection failure/terminal modals reuse the accent modal frame. A closed session stays focused and shows a full-width bottom banner: `Session closed. Ctrl+B u: UI | Ctrl+B q: close tab`.
 
 ## Do's and Don'ts
 ### Do:
-- **Do** use the active theme accent only for focus, active selection, primary actions, and modal framing.
+- **Do** use the active theme accent only for focus, active selection, primary actions, modal framing, and the canonical RACKTUI ASCII wordmark.
+- **Do** render the canonical RACKTUI ASCII wordmark as bold accent on the theme background above Lock/setup modals and in the README.
 - **Do** draw every panel and modal with single-line `Borders::ALL` and 1-cell inner padding.
 - **Do** keep button labels short and include the exact keyboard shortcut in brackets where one exists.
 - **Do** show every status and error in the bottom status bar; use danger fill plus bold for errors.
@@ -183,7 +188,7 @@ Pure rectilinear cell geometry. Panels, modals, and buttons are hard rectangles 
 - **Do** use the theme's matching on-color for every accent, danger, warning, button, status, and gauge fill.
 
 ### Don't:
-- **Don't** add gradients, shadows, rounded corners, illustrations, or neon dashboard decoration.
+- **Don't** add gradients, shadows, rounded corners, or neon dashboard decoration; don't add illustrations or decorative art beyond the canonical RACKTUI ASCII wordmark.
 - **Don't** use semantic colors (danger, warning, success) for ordinary navigation or status text.
 - **Don't** introduce proportional fonts, icons that depend on image assets, or non-terminal typography scales.
 - **Don't** create mouse-only interactions; keyboard shortcuts remain the primary path and click zones mirror them.

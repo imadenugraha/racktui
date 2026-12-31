@@ -42,6 +42,8 @@ Spec-Driven Development rule for this repository:
 - [0011-form-clipboard-paste.md](0011-form-clipboard-paste.md) — clipboard paste in form fields, visible Paste action, actionable read error
 - [0012-sftp-disconnect.md](0012-sftp-disconnect.md) — explicit SFTP disconnect via button or Ctrl+D, cancel active transfer, close SSH handle
 - [0013-master-password-entry.md](0013-master-password-entry.md) — keyboard entry, clipboard paste, strong password generation
+- [0014-ascii-art.md](0014-ascii-art.md) — centered RACKTUI ASCII wordmark on lock/setup screens and README
+- [0015-lock-hint-fit.md](0015-lock-hint-fit.md) — full hint text and 2-line wrap in lock modals
 
 ## Adding a change
 

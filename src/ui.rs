@@ -14,6 +14,53 @@ use crate::ui_events::{FileEntry, TerminalCmd};
 const MIN_WIDTH: u16 = 72;
 const MIN_HEIGHT: u16 = 20;
 
+const WORDMARK: [&str; 5] = [
+    r" ____       _      ____   _  __  _____   _   _   ___",
+    r"|  _ \     / \    / ___| | |/ / |_   _| | | | | |_ _|",
+    r"| |_) |   / _ \  | |     | ' /    | |   | | | |  | |",
+    r"|  _ <   / ___ \ | |___  | . \    | |   | |_| |  | |",
+    r"|_| \_\ /_/   \_\  \____| |_|\_\   |_|    \___/  |___|",
+];
+const WORDMARK_MIN_HEIGHT: u16 = 26;
+const WORDMARK_GAP_ROWS: u16 = 1;
+
+fn wordmark_width() -> u16 {
+    WORDMARK
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as u16
+}
+
+fn wordmark_visible(area: Rect) -> bool {
+    area.width >= wordmark_width() && area.height >= WORDMARK_MIN_HEIGHT
+}
+
+fn wordmark_top(area: Rect, modal: Rect) -> Option<u16> {
+    if !wordmark_visible(area) {
+        return None;
+    }
+    let y = modal
+        .y
+        .saturating_sub(WORDMARK.len() as u16 + WORDMARK_GAP_ROWS);
+    (y > area.y + 1).then_some(y)
+}
+
+fn render_lock_wordmark_above(frame: &mut Frame, area: Rect, modal: Rect, p: Palette) {
+    let Some(y) = wordmark_top(area, modal) else {
+        return;
+    };
+    let width = wordmark_width();
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let style = Style::default()
+        .bg(p.bg)
+        .fg(p.accent)
+        .add_modifier(Modifier::BOLD);
+    for (i, line) in WORDMARK.iter().enumerate() {
+        frame.buffer_mut().set_string(x, y + i as u16, line, style);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     bg: Color,
@@ -370,7 +417,6 @@ fn render_lock(
             .alignment(Alignment::Center),
         Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), 1),
     );
-
     match lock {
         LockUi::ImportPath { input, error } => {
             let modal = render_text_input_modal(
@@ -384,6 +430,7 @@ fn render_lock(
                 "type a file path",
                 p,
             );
+            render_lock_wordmark_above(frame, area, modal, p);
             let y = modal.y + modal.height + 1;
             let specs = [
                 (
@@ -413,6 +460,7 @@ fn render_lock(
                 "type passphrase (hidden)",
                 p,
             );
+            render_lock_wordmark_above(frame, area, modal, p);
             let y = modal.y + modal.height + 1;
             let specs = [
                 (
@@ -431,8 +479,12 @@ fn render_lock(
             render_buttons_row(frame, area, y, &specs, zones, p);
         }
         LockUi::ImportReplace { backup, error, .. } => {
-            let modal = centered_rect(area, 70.min(area.width), 11);
+            let mut modal = centered_rect(area, 70.min(area.width), 11);
+            if wordmark_visible(area) {
+                modal.y = modal.y.saturating_add(1);
+            }
             clear_modal(frame, modal, p);
+            render_lock_wordmark_above(frame, area, modal, p);
             frame.render_widget(modal_block("Replace Vault?", p), modal);
             let inner = Rect::new(
                 modal.x + 2,
@@ -484,7 +536,7 @@ fn render_lock(
                     "Master password",
                     secret,
                     error,
-                    "Type or Paste [Ctrl+V] | Enter: unlock | Ctrl+B backup | Ctrl+I import",
+                    "Type or Paste | Enter: unlock | Ctrl+B backup | Ctrl+I import",
                     false,
                 ),
                 LockUi::SetupEnter { secret, error } => (
@@ -550,6 +602,7 @@ fn render_lock(
                 "type or Ctrl+V paste",
                 p,
             );
+            render_lock_wordmark_above(frame, area, modal, p);
             let y = modal.y + modal.height + 1;
             if y + 1 > area.y + area.height {
                 return;
@@ -675,8 +728,10 @@ fn render_text_input_modal(
         p,
     );
     frame.render_widget(
-        Paragraph::new(truncate(hint, inner.width as usize)).style(Style::default().fg(p.muted)),
-        Rect::new(inner.x, inner.y + 4, inner.width, 1),
+        Paragraph::new(hint)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(p.muted)),
+        Rect::new(inner.x, inner.y + 4, inner.width, 2),
     );
     modal
 }

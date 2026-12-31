@@ -1,5 +1,13 @@
 # Racktui
 
+```text
+ ____       _      ____   _  __  _____   _   _   ___
+|  _ \     / \    / ___| | |/ / |_   _| | | | | |_ _|
+| |_) |   / _ \  | |     | ' /    | |   | | | |  | |
+|  _ <   / ___ \ | |___  | . \    | |   | |_| |  | |
+|_| \_\ /_/   \_\  \____| |_|\_\   |_|    \___/  |___|
+```
+
 Server management TUI dalam satu terminal: simpan akses server di **Vault** terenkripsi, lalu jalankan koneksi SSH, tunnel, dan transfer file tanpa berpindah aplikasi.
 
 ## Filosofi
