@@ -707,6 +707,74 @@ fn ascii_art_respects_lock_scope() {
 }
 
 #[test]
+fn help_overlay_keeps_terminal_guidance_visible_at_minimum_viewport() {
+    let dir = TestDir::new("help-min");
+    let clipboard = FakeClipboard::new();
+    let mut app = make_app(&dir, &clipboard);
+    let (unlocked, _) = unlocked_data();
+    let main = main_mode(&mut app, unlocked);
+    main.overlay = Overlay::Help;
+
+    let terminal = draw(&mut app, 72, 20);
+    let rows = rows_of(&terminal, 20);
+    let guidance_row = find_row(
+        &rows,
+        "Terminal selection: drag selects and copies; Ctrl+Shift+V pastes.",
+    );
+    let typing_row = find_row(&rows, "Typing returns to live view.");
+    let close_row = find_row(&rows, "Close [Esc]");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Global: 1-4 modules | Ctrl+L lock | p password")),
+        "global shortcuts missing at 72x20: {rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("Hosts: Enter connect")),
+        "host shortcuts missing at 72x20: {rows:#?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Transfer: Ctrl+D disconnect | Esc cancel")),
+        "transfer shortcuts missing at 72x20: {rows:#?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Terminal: Ctrl+B q close | Ctrl+B l lock")),
+        "terminal shortcuts missing at 72x20: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains('…')),
+        "help guidance clipped: {rows:#?}"
+    );
+    assert!(
+        typing_row > guidance_row,
+        "typing guidance must follow drag guidance: {rows:#?}"
+    );
+    assert!(
+        close_row > typing_row,
+        "Close button must not overlap terminal guidance: {rows:#?}"
+    );
+    assert_click_zones_disjoint_in_bounds(&app.click_zones, 72, 20);
+
+    let close_zone = app
+        .click_zones
+        .iter()
+        .find(|(_, action)| matches!(action, ClickAction::HelpClose))
+        .map(|(rect, _)| *rect)
+        .expect("Close [Esc] click zone");
+    app.handle_mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: close_zone.x + 1,
+        row: close_zone.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    match &app.mode {
+        Mode::Main(main) => assert!(matches!(main.overlay, Overlay::None)),
+        _ => panic!("expected main"),
+    }
+}
+
+#[test]
 fn ascii_art_revalidates_on_resize() {
     let dir = TestDir::new("ascii-resize");
     let clipboard = FakeClipboard::new();

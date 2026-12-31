@@ -14,6 +14,7 @@ pub mod model;
 pub mod sftp;
 pub mod ssh;
 pub mod storage;
+pub mod terminal;
 pub mod tunnel;
 pub mod ui;
 pub mod ui_events;

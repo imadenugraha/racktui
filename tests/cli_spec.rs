@@ -78,6 +78,53 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
+fn terminal_initialization_enables_mouse_capture_when_configured() {
+    use racktui::terminal::{init_terminal_output, restore_terminal_output};
+
+    const ENABLE_MOUSE_CAPTURE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h";
+    const DISABLE_MOUSE_CAPTURE: &str = "\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+
+    let mut with_mouse = Vec::new();
+    init_terminal_output(&mut with_mouse, true).unwrap();
+    let with_mouse = String::from_utf8(with_mouse).unwrap();
+    assert!(
+        with_mouse.contains(ENABLE_MOUSE_CAPTURE),
+        "mouse=true must enable mouse capture:\n{with_mouse:?}"
+    );
+    assert!(with_mouse.contains("\x1b[?1049h"));
+    assert!(with_mouse.contains("\x1b[?2004h"));
+
+    let mut without_mouse = Vec::new();
+    init_terminal_output(&mut without_mouse, false).unwrap();
+    let without_mouse = String::from_utf8(without_mouse).unwrap();
+    assert!(
+        !without_mouse.contains("?100"),
+        "mouse=false must not enable mouse capture:\n{without_mouse:?}"
+    );
+    assert!(without_mouse.contains("\x1b[?1049h"));
+    assert!(without_mouse.contains("\x1b[?2004h"));
+
+    let mut restored_with_mouse = Vec::new();
+    restore_terminal_output(&mut restored_with_mouse, true).unwrap();
+    let restored_with_mouse = String::from_utf8(restored_with_mouse).unwrap();
+    assert!(
+        restored_with_mouse.contains(DISABLE_MOUSE_CAPTURE),
+        "restore with mouse=true must disable mouse capture:\n{restored_with_mouse:?}"
+    );
+    assert!(restored_with_mouse.contains("\x1b[?2004l"));
+    assert!(restored_with_mouse.contains("\x1b[?1049l"));
+    assert!(restored_with_mouse.contains("\x1b[?25h"));
+
+    let mut restored_without_mouse = Vec::new();
+    restore_terminal_output(&mut restored_without_mouse, false).unwrap();
+    let restored_without_mouse = String::from_utf8(restored_without_mouse).unwrap();
+    assert!(
+        !restored_without_mouse.contains("?100"),
+        "restore with mouse=false must not disable mouse capture:\n{restored_without_mouse:?}"
+    );
+}
+
+#[test]
 fn version_flags_print_package_version_without_touching_xdg_state() {
     let dir = TestDir::new("version");
     for flag in ["--version", "-V"] {

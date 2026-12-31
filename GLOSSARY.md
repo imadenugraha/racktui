@@ -55,3 +55,7 @@ _Avoid_: Backup file
 **Import**:
 Memuat **Export** dan mengganti seluruh **Vault** yang ada setelah konfirmasi, dengan backup otomatis **Vault** lama.
 _Avoid_: Restore, sync
+
+**Terminal Selection**:
+Teks linear pada layar terminal SSH yang terlihat yang dipilih dengan drag mouse dan disalin otomatis saat tombol mouse dilepas.
+_Avoid_: Block, text block, highlight

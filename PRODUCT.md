@@ -36,6 +36,7 @@ One local encrypted Vault plus the full server workflow in one terminal UI. Unli
 - Export contains Vault data without Backup Codes and uses a separate passphrase; Import replaces the Vault after confirmation with an automatic backup.
 - Locking clears Vault keys from memory and disconnects sessions, tunnels, and transfers.
 - Clipboard copy uses optional native/OSC 52 backends, auto-clears after 2 minutes, and clears immediately on lock or exit; clipboard payloads are never logged or shown in status.
+- Terminal view supports linear mouse-drag Terminal Selection with automatic clipboard copy on release, plus bracketed paste forwarding when the remote terminal enables that mode.
 - Master Password and Backup Code fields accept keyboard input, clipboard paste, and strong-password generation on new-password screens.
 - Readme/GLOSSARY terminology is canonical: Vault, Master Password, Backup Code, Locked/Unlocked, Host, Folder, Tag, Key, Known Host, Tunnel, File Transfer, Export, Import.
 

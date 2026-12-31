@@ -1,210 +1,22 @@
+mod support;
+
 use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use racktui::app::{App, MainState, Mode, TerminalTab, Unlocked};
 use racktui::clipboard::{
-    AUTO_CLEAR_AFTER, ClipboardBackend, ClipboardError, ClipboardEvent, ClipboardService, Clock,
+    AUTO_CLEAR_AFTER, ClipboardBackend, ClipboardError, ClipboardEvent, ClipboardService,
     CopyToken, Osc52Backend, PasteToken, SystemClock,
 };
 use racktui::crypto::create_vault;
 use racktui::model::{Host, SshKeyRecord, VaultData};
 use racktui::storage::{Config, Paths};
+use support::{FakeBackend, FakeClock, wait_until};
 use tokio::sync::mpsc;
-
-#[derive(Clone)]
-struct FakeClock {
-    base: Instant,
-    elapsed: Arc<Mutex<Duration>>,
-}
-
-impl FakeClock {
-    fn new() -> Self {
-        Self {
-            base: Instant::now(),
-            elapsed: Arc::new(Mutex::new(Duration::ZERO)),
-        }
-    }
-
-    fn advance(&self, by: Duration) {
-        let mut elapsed = self.elapsed.lock().unwrap();
-        *elapsed += by;
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Instant {
-        self.base + *self.elapsed.lock().unwrap()
-    }
-}
-
-#[derive(Default)]
-struct Gate {
-    entered: AtomicUsize,
-    released: Mutex<bool>,
-    cv: Condvar,
-}
-
-impl Gate {
-    fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    fn wait(&self) {
-        self.entered.fetch_add(1, Ordering::SeqCst);
-        let mut released = self.released.lock().unwrap();
-        while !*released {
-            released = self.cv.wait(released).unwrap();
-        }
-    }
-
-    fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.cv.notify_all();
-    }
-}
-
-struct FakeBackend {
-    available: AtomicBool,
-    fail_write: AtomicBool,
-    write_gate: Mutex<Option<Arc<Gate>>>,
-    read_gate: Mutex<Option<Arc<Gate>>>,
-    clear_gate: Mutex<Option<Arc<Gate>>>,
-    writes_started: AtomicUsize,
-    reads_started: AtomicUsize,
-    content: Mutex<Option<String>>,
-    writes: Mutex<Vec<String>>,
-    clears: AtomicUsize,
-}
-
-impl FakeBackend {
-    fn available() -> Arc<Self> {
-        Arc::new(Self {
-            available: AtomicBool::new(true),
-            fail_write: AtomicBool::new(false),
-            write_gate: Mutex::new(None),
-            read_gate: Mutex::new(None),
-            clear_gate: Mutex::new(None),
-            writes_started: AtomicUsize::new(0),
-            reads_started: AtomicUsize::new(0),
-            content: Mutex::new(None),
-            writes: Mutex::new(Vec::new()),
-            clears: AtomicUsize::new(0),
-        })
-    }
-
-    fn unavailable() -> Arc<Self> {
-        let backend = Self::available();
-        backend.available.store(false, Ordering::SeqCst);
-        backend
-    }
-
-    fn writes(&self) -> Vec<String> {
-        self.writes.lock().unwrap().clone()
-    }
-
-    fn clear_count(&self) -> usize {
-        self.clears.load(Ordering::SeqCst)
-    }
-
-    fn set_available(&self, available: bool) {
-        self.available.store(available, Ordering::SeqCst);
-    }
-
-    fn set_fail_write(&self, fail: bool) {
-        self.fail_write.store(fail, Ordering::SeqCst);
-    }
-
-    fn block_writes(&self) -> Arc<Gate> {
-        let gate = Gate::new();
-        *self.write_gate.lock().unwrap() = Some(gate.clone());
-        gate
-    }
-
-    fn block_reads(&self) -> Arc<Gate> {
-        let gate = Gate::new();
-        *self.read_gate.lock().unwrap() = Some(gate.clone());
-        gate
-    }
-
-    fn block_clears(&self) -> Arc<Gate> {
-        let gate = Gate::new();
-        *self.clear_gate.lock().unwrap() = Some(gate.clone());
-        gate
-    }
-
-    fn wait_write_started(&self) -> bool {
-        wait_until(|| self.writes_started.load(Ordering::SeqCst) > 0)
-    }
-
-    fn wait_read_started(&self) -> bool {
-        wait_until(|| self.reads_started.load(Ordering::SeqCst) > 0)
-    }
-
-    fn content(&self) -> Option<String> {
-        self.content.lock().unwrap().clone()
-    }
-}
-
-impl ClipboardBackend for FakeBackend {
-    fn is_available(&self) -> bool {
-        self.available.load(Ordering::SeqCst)
-    }
-
-    fn write(&self, text: &str) -> Result<(), String> {
-        self.writes_started.fetch_add(1, Ordering::SeqCst);
-        let gate = self.write_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            gate.wait();
-        }
-        if self.fail_write.load(Ordering::SeqCst) {
-            return Err("write failed".into());
-        }
-        self.writes.lock().unwrap().push(text.to_owned());
-        *self.content.lock().unwrap() = Some(text.to_owned());
-        Ok(())
-    }
-
-    fn read(&self) -> Result<String, String> {
-        self.reads_started.fetch_add(1, Ordering::SeqCst);
-        let gate = self.read_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            gate.wait();
-        }
-        self.content
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| "clipboard empty".to_string())
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        let gate = self.clear_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            gate.wait();
-        }
-        self.clears.fetch_add(1, Ordering::SeqCst);
-        *self.content.lock().unwrap() = None;
-        Ok(())
-    }
-}
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if condition() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 fn backend(backend: &Arc<FakeBackend>) -> Arc<dyn ClipboardBackend> {
     backend.clone()
@@ -282,7 +94,7 @@ fn clipboard_read_returns_first_available_backend_content() {
     let clock = FakeClock::new();
     let empty = FakeBackend::available();
     let filled = FakeBackend::available();
-    *filled.content.lock().unwrap() = Some("pasted-secret".into());
+    filled.set_content(Some("pasted-secret"));
     let service = make_service(vec![backend(&empty), backend(&filled)], &clock);
     assert_eq!(service.read().unwrap(), "pasted-secret");
 
@@ -294,7 +106,7 @@ fn clipboard_read_returns_first_available_backend_content() {
 fn pasted_event_debug_redacts_payload() {
     let clock = FakeClock::new();
     let fake = FakeBackend::available();
-    *fake.content.lock().unwrap() = Some("pasted-secret-789".into());
+    fake.set_content(Some("pasted-secret-789"));
     let service = make_service(vec![backend(&fake)], &clock);
     let token = service.read_async();
     match wait_for_paste_event(&service, token) {
@@ -317,7 +129,7 @@ fn clipboard_read_async_returns_first_available_backend_content() {
     let clock = FakeClock::new();
     let empty = FakeBackend::available();
     let filled = FakeBackend::available();
-    *filled.content.lock().unwrap() = Some("pasted-secret".into());
+    filled.set_content(Some("pasted-secret"));
     let service = make_service(vec![backend(&empty), backend(&filled)], &clock);
     let token = service.read_async();
     match wait_for_paste_event(&service, token) {
@@ -343,7 +155,7 @@ fn clipboard_read_async_returns_first_available_backend_content() {
 fn clipboard_read_async_does_not_block_caller_and_flush_waits() {
     let clock = FakeClock::new();
     let backend_a = FakeBackend::available();
-    *backend_a.content.lock().unwrap() = Some("pasted-secret".into());
+    backend_a.set_content(Some("pasted-secret"));
     let gate = backend_a.block_reads();
     let service = ClipboardService::new(vec![backend(&backend_a)], Box::new(clock.clone()))
         .with_timeout(Duration::from_millis(500));

@@ -5,9 +5,11 @@ use std::fs::{File, OpenOptions};
 use std::net::SocketAddr;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use racktui::clipboard::{ClipboardBackend, Clock};
 use russh::keys::{Algorithm, HashAlg, PrivateKey};
 use russh::server::{Auth, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
@@ -18,6 +20,200 @@ use russh_sftp::protocol::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+#[derive(Clone)]
+pub struct FakeClock {
+    base: Instant,
+    elapsed: Arc<Mutex<Duration>>,
+}
+
+impl FakeClock {
+    pub fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            elapsed: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
+    pub fn advance(&self, by: Duration) {
+        let mut elapsed = self.elapsed.lock().unwrap();
+        *elapsed += by;
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        self.base + *self.elapsed.lock().unwrap()
+    }
+}
+
+#[derive(Default)]
+pub struct Gate {
+    entered: AtomicUsize,
+    released: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Gate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn wait(&self) {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.cv.wait(released).unwrap();
+        }
+    }
+
+    pub fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+}
+
+pub struct FakeBackend {
+    available: AtomicBool,
+    fail_write: AtomicBool,
+    write_gate: Mutex<Option<Arc<Gate>>>,
+    read_gate: Mutex<Option<Arc<Gate>>>,
+    clear_gate: Mutex<Option<Arc<Gate>>>,
+    writes_started: AtomicUsize,
+    reads_started: AtomicUsize,
+    content: Mutex<Option<String>>,
+    writes: Mutex<Vec<String>>,
+    clears: AtomicUsize,
+}
+
+impl FakeBackend {
+    pub fn available() -> Arc<Self> {
+        Arc::new(Self {
+            available: AtomicBool::new(true),
+            fail_write: AtomicBool::new(false),
+            write_gate: Mutex::new(None),
+            read_gate: Mutex::new(None),
+            clear_gate: Mutex::new(None),
+            writes_started: AtomicUsize::new(0),
+            reads_started: AtomicUsize::new(0),
+            content: Mutex::new(None),
+            writes: Mutex::new(Vec::new()),
+            clears: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn unavailable() -> Arc<Self> {
+        let backend = Self::available();
+        backend.available.store(false, Ordering::SeqCst);
+        backend
+    }
+
+    pub fn writes(&self) -> Vec<String> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    pub fn clear_count(&self) -> usize {
+        self.clears.load(Ordering::SeqCst)
+    }
+
+    pub fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+
+    pub fn set_fail_write(&self, fail: bool) {
+        self.fail_write.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn set_content(&self, content: Option<&str>) {
+        *self.content.lock().unwrap() = content.map(str::to_owned);
+    }
+
+    pub fn block_writes(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *self.write_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    pub fn block_reads(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *self.read_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    pub fn block_clears(&self) -> Arc<Gate> {
+        let gate = Gate::new();
+        *self.clear_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    pub fn wait_write_started(&self) -> bool {
+        wait_until(|| self.writes_started.load(Ordering::SeqCst) > 0)
+    }
+
+    pub fn wait_read_started(&self) -> bool {
+        wait_until(|| self.reads_started.load(Ordering::SeqCst) > 0)
+    }
+
+    pub fn content(&self) -> Option<String> {
+        self.content.lock().unwrap().clone()
+    }
+}
+
+impl ClipboardBackend for FakeBackend {
+    fn is_available(&self) -> bool {
+        self.available.load(Ordering::SeqCst)
+    }
+
+    fn write(&self, text: &str) -> Result<(), String> {
+        self.writes_started.fetch_add(1, Ordering::SeqCst);
+        let gate = self.write_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        if self.fail_write.load(Ordering::SeqCst) {
+            return Err("write failed".into());
+        }
+        self.writes.lock().unwrap().push(text.to_owned());
+        *self.content.lock().unwrap() = Some(text.to_owned());
+        Ok(())
+    }
+
+    fn read(&self) -> Result<String, String> {
+        self.reads_started.fetch_add(1, Ordering::SeqCst);
+        let gate = self.read_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        self.content
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "clipboard empty".to_string())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        let gate = self.clear_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        self.clears.fetch_add(1, Ordering::SeqCst);
+        *self.content.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 #[derive(Clone)]
 struct FakeSshServer {

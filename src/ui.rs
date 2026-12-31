@@ -359,6 +359,10 @@ impl App {
         let p = Palette::for_theme(&self.config.theme);
         fill_rect(frame, area, Style::default().bg(p.bg).fg(p.text));
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+            if let Mode::Main(main) = &mut self.mode {
+                main.clear_terminal_selection();
+                main.terminal_area = Rect::default();
+            }
             let msg = format!(
                 "Terminal too small\nCurrent: {}x{}\nMinimum: {}x{}\nResize the terminal to continue.",
                 area.width, area.height, MIN_WIDTH, MIN_HEIGHT
@@ -2082,7 +2086,9 @@ fn visible_start(selected: usize, len: usize, height: usize) -> usize {
 }
 
 fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: Palette) {
+    main.terminal_area = area;
     let Some(idx) = main.active_tab else {
+        main.clear_terminal_selection();
         frame.render_widget(
             Paragraph::new("No terminal tab. Select a host and connect.")
                 .style(Style::default().fg(p.muted)),
@@ -2090,17 +2096,26 @@ fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: 
         );
         return;
     };
-    let Some(tab) = main.tabs.get_mut(idx) else {
-        return;
-    };
     let inner = area;
     if inner.width < 2 || inner.height < 2 {
+        main.clear_terminal_selection();
         return;
     }
     let rows = inner.height;
     let cols = inner.width;
-    let (cur_rows, cur_cols) = tab.parser.screen().size();
-    if (cur_rows.get(), cur_cols.get()) != (rows, cols) {
+    let current_size = main.tabs.get(idx).map(|tab| {
+        let (cur_rows, cur_cols) = tab.parser.screen().size();
+        (cur_rows.get(), cur_cols.get())
+    });
+    let resized = current_size != Some((rows, cols));
+    if resized {
+        main.clear_terminal_selection();
+    }
+    let selection = main.terminal_selection;
+    let Some(tab) = main.tabs.get_mut(idx) else {
+        return;
+    };
+    if resized {
         tab.parser.set_size(
             NonZeroU16::new(rows.max(1)).unwrap(),
             NonZeroU16::new(cols.max(1)).unwrap(),
@@ -2138,6 +2153,9 @@ fn render_terminal_view(main: &mut MainState, frame: &mut Frame, area: Rect, p: 
                 }
                 if cell.italic() {
                     style = style.add_modifier(Modifier::ITALIC);
+                }
+                if selection.is_some_and(|sel| sel.contains(row, col)) {
+                    style = style.fg(p.accent_fg).bg(p.accent);
                 }
                 if let Some(target) = buf.cell_mut(Position::new(x, y)) {
                     target.set_symbol(sym);
@@ -2241,7 +2259,7 @@ fn render_overlay(
     match &mut main.overlay {
         Overlay::None => {}
         Overlay::Help => {
-            let modal = centered_rect(area, 74, 18);
+            let modal = centered_rect(area, 74, 20);
             clear_modal(frame, modal, p);
             frame.render_widget(modal_block("help / shortcuts", p), modal);
             let inner = Rect::new(
@@ -2250,17 +2268,23 @@ fn render_overlay(
                 modal.width.saturating_sub(4),
                 modal.height.saturating_sub(4),
             );
-            let lines = vec![
-                "Global: 1-4 modules | Ctrl+L lock | p password | Ctrl+E export | ? help | q quit",
-                "",
-                "Hosts: Enter connect | s SFTP | n new | e edit | d delete | f folder | / filter | r reveal/rename | y copy password",
-                "Keys: n generate | i import | r reveal | c copy public | y copy private | d delete",
+            let lines = [
+                "Global: 1-4 modules | Ctrl+L lock | p password",
+                "Global: Ctrl+E export | ? help | q quit",
+                "Hosts: Enter connect | s SFTP | n new | e edit | d delete",
+                "Hosts: f folder | / filter | r reveal/rename | y copy password",
+                "Keys: n generate | i import | r reveal",
+                "Keys: c copy public | y copy private | d delete",
                 "Tunnels: Enter/Space start/stop | n new | e edit | d delete",
-                "Transfer: Tab pane | Enter open/transfer | u upload | d download | m mkdir | r rename | x delete | c connect | Ctrl+D disconnect | Esc cancel",
-                "Terminal: Ctrl+B n/p or 1-9 tabs | Ctrl+B u UI | Ctrl+B q close | Ctrl+B l lock",
+                "Transfer: Tab pane | Enter open/transfer | u upload | d download",
+                "Transfer: m mkdir | r rename | x delete | c connect",
+                "Transfer: Ctrl+D disconnect | Esc cancel",
+                "Terminal: Ctrl+B n/p or 1-9 tabs | Ctrl+B u UI",
+                "Terminal: Ctrl+B q close | Ctrl+B l lock",
                 "",
-                "Mouse: click rows, folders, tabs, buttons, and modals; wheel scrolls lists and terminal scrollback.",
-                "Typing in a terminal returns to the live view.",
+                "Mouse: click rows/tabs/buttons; wheel scrolls lists/scrollback.",
+                "Terminal selection: drag selects and copies; Ctrl+Shift+V pastes.",
+                "Typing returns to live view.",
             ];
             frame.render_widget(
                 Paragraph::new(lines.join("\n"))

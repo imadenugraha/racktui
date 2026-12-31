@@ -90,9 +90,15 @@ Tunnels: Enter/Space start/stop, n new, e edit, d delete.
 Transfer: Tab pane, Enter open/transfer, u upload, d download, m mkdir,
 r rename, x delete, c connect, Ctrl+D disconnect SFTP, Esc cancel.
 .br
-Terminal: Ctrl+B n/p or 1\-9 switch tabs, Ctrl+B u or click the UI tab
-in the top bar return to UI, Ctrl+B q close tab, Ctrl+B l lock. A closed
-session keeps the terminal tab focused and shows a closed-session banner.
+Terminal: drag the left mouse button over visible text to create a Terminal
+Selection; releasing copies it through the clipboard service with the same
+2\-minute auto\-clear, while top\-bar clicks and wheel scrollback remain
+active. Paste with the terminal's native paste (Ctrl+Shift+V or menu); Ctrl+V
+remains terminal input. Paste is wrapped in bracketed paste markers when the
+remote shell enables that mode. Ctrl+B n/p or 1\-9 switch tabs, Ctrl+B u or
+click the UI tab in the top bar return to UI, Ctrl+B q close tab, Ctrl+B l
+lock. A closed session keeps the terminal tab focused and shows a
+closed\-session banner.
 Backup Codes are shown in a centered card; usage: Up/Down select, c copy
 selected code, a copy all codes, Enter continue. Copied codes clear from the
 clipboard after 2 minutes.

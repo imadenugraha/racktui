@@ -1,0 +1,132 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository.
+
+## Project Snapshot
+
+Racktui is a Rust terminal UI for managing servers from one local encrypted Vault. It combines Host, Folder, Tag, Key, Known Host, Tunnel, and SFTP File Transfer management with embedded SSH terminal tabs.
+
+- Language/toolchain: Rust 1.89, edition 2024 (`Cargo.toml`).
+- Runtime model: Tokio async workers plus a synchronous ratatui/crossterm event loop.
+- Main crates: `ratatui`, `crossterm`, `tokio`, `russh`, `russh-sftp`, `vt100`, `argon2`, `chacha20poly1305`, `serde`, `toml`, `zeroize`.
+- Binary and library share the same package: `src/main.rs` starts the CLI/TUI; `src/lib.rs` exports the testable modules.
+- User-facing docs are mostly Indonesian; specs are English; existing ADRs may be Indonesian. Follow the language of the file being edited.
+- Canonical domain terms live in `GLOSSARY.md`. Use them exactly (for example **Vault**, **Master Password**, **Backup Code**, **Host**, **Key**, **Tunnel**, **Export**, **Import**, **Terminal Selection**).
+
+## Current Architecture
+
+### Runtime Flow
+
+`src/main.rs`:
+
+1. Handles non-interactive CLI flags (`--version`/`-V`, `--help`/`-h`) before touching the Vault or terminal.
+2. Enables raw mode, then calls `terminal::init_terminal_output` for alternate screen, bracketed paste, and optional mouse capture (`config.mouse`).
+3. Reads crossterm input events on a background thread and sends them over an unbounded channel.
+4. Runs a `tokio::select!` loop that merges:
+   - terminal input events -> `App::handle_input`
+   - background async events (`AppEvent`) -> `App::handle_event`
+   - a 200 ms tick -> `App::on_tick` (clipboard expiry polling, pending prompts, auto-lock)
+5. Draws `App::render` after every event/tick, then shuts down and restores the terminal on exit.
+
+The UI event loop MUST stay non-blocking. Network, SFTP, tunnel, and clipboard work runs in background tasks/threads and reports back through channels/events.
+
+### Modules
+
+| Module | Responsibility |
+|---|---|
+| `src/app.rs` | Application state machine (`Mode::Lock`, `Mode::ShowCodes`, `Mode::Main`), `MainState`, overlays, keyboard/mouse/paste routing, terminal tabs (`TerminalTab` + `vt100::Parser`), Terminal Selection state, pending clipboard copy/paste targets, transfer/tunnel runtime state, lock/quit/shutdown behavior. |
+| `src/ui.rs` | Pure ratatui rendering from `App`/`MainState`; GitHub Dark/GitHub White palettes; minimum viewport 72x20; layout for modules, modals, top/status bars, embedded terminal cells; populates `click_zones` every frame and updates terminal viewport geometry/parser size. |
+| `src/forms.rs` | Form state and field kinds (`Text`, `Masked`, `Choice`), `SecretInput`, form purposes, confirm/conflict modals, `ClickAction`, `UiCommand`, pending transfer actions. |
+| `src/ui_events.rs` | Boundary message types: `TerminalCmd` (UI -> terminal task), `AppEvent` (workers -> app), `FileEntry`, event sender alias. |
+| `src/model.rs` | Serde data model stored in the Vault: hosts, folders, keys, tunnels, known hosts, auth methods, tunnel kinds. |
+| `src/crypto.rs` | Single-file Vault envelope: Argon2id KDF, XChaCha20-Poly1305 AEAD, random vault key with `mlock`/zeroize, 10 single-use Backup Code wraps, password rotation, Export/Import payload creation. |
+| `src/storage.rs` | XDG paths, `Config` (`auto_lock_secs`, `mouse`, `theme`, `last_local_dir`), atomic mode-`0600` writes, single-instance lock, core-dump disable. |
+| `src/domain.rs` | Pure rules shared by UI, network, and tests: host filtering, tag/port parsing, Known Host verdicts, tunnel validation. |
+| `src/ssh.rs` | Async russh connections, authentication (Key/Password/Agent), explicit Known Host prompt flow, remote forwarding hook, embedded PTY terminal spawning (`spawn_terminal`). |
+| `src/sftp.rs` | Async SFTP connect/list/upload/download/rename/delete/mkdir operations and disconnect handling. |
+| `src/tunnel.rs` | Local, remote, and dynamic/SOCKS5 port forwarding using SSH connections. |
+| `src/clipboard.rs` | `ClipboardService`: bounded background copy/clear/paste-read, Wayland (`wl-copy`/`wl-paste`), X11 (`xclip`/`xsel`), OSC 52 fallback, 120-second auto-clear, lock/exit clear, injectable `ClipboardBackend` and `Clock` seams. |
+| `src/terminal.rs` | Terminal setup/restore command output to a generic `Write`: alternate screen, bracketed paste, optional mouse capture enable/disable, cursor restore. |
+| `src/main.rs` | CLI entrypoint and terminal event loop; uses `terminal::init_terminal_output`/`restore_terminal_output` around raw-mode setup and shutdown. |
+
+### State and Security Invariants
+
+- One encrypted Vault file contains all access data. The Master Password is never stored and cannot be recovered; Backup Codes are the only recovery path.
+- Vault writes are atomic and mode `0600`; core dumps are disabled.
+- Locking drops the unlocked `MainState`/`VaultKey`, closes SSH tabs, aborts tunnels, cancels transfers, and clears the clipboard immediately.
+- Clipboard payloads are never logged or shown in status text. Clipboard copy uses the shared 2-minute auto-clear lifecycle, including Terminal Selection copies.
+- Known Host fingerprint changes block connection until explicitly confirmed. Destructive and trust prompts default to safe rejection.
+- Embedded terminal tabs use `vt100::Parser`; terminal paste respects remote bracketed paste mode (`ESC[200~`/`ESC[201~`) when enabled. Terminal Selection is linear, mouse-drag only, visible-viewport only, and copies on release.
+- Keyboard operation is primary; mouse actions mirror keyboard paths where possible. The only deliberate mouse-only selection path is Terminal Selection in the terminal view.
+- UI chrome uses explicit theme palette tokens, not terminal default colors.
+
+## Development Method
+
+### 1. Spec-Driven Development (SDD)
+
+Repository SDD rules are in `docs/specs/README.md`:
+
+1. **Spec first.** For every behavior change, add or update a capability spec in `docs/specs/` before implementation. Copy `docs/specs/TEMPLATE.md`, assign stable requirement IDs, and add Given/When/Then scenarios.
+2. **One vertical slice.** Write a failing integration test at an agreed public seam first, make the smallest implementation change to pass, then repeat. Do not batch unrelated tests.
+3. **Public seams only.** Product behavior tests import `racktui::*` public APIs from `tests/*_spec.rs`. Do not test private helpers or mock internal modules. CI/packaging/workflow specs may use confirmed process seams (command/workflow artifact).
+4. **Keep the map honest.** Update `docs/specs/README.md` and each spec's Test Mapping with the exact test name and file for every requirement.
+5. **Refactor separately.** Keep behavior changes and pure refactors distinct in intent.
+
+Agreed public test seams are listed in `docs/specs/README.md`. Fake SSH/SFTP servers, fake clipboard backends, and fake clocks live under `tests/` and `tests/support/`.
+
+### 2. Domain, Design, and Docs
+
+- Use canonical terms from `GLOSSARY.md` in code, UI, specs, and docs. Add a new glossary term when a new domain concept is resolved.
+- Update `DESIGN.md` and `PRODUCT.md` when UI behavior, layout, interaction, or product capabilities change.
+- Update user docs when behavior changes: `README.md` (Indonesian), `racktui.1` man page, and relevant `docs/specs/*.md`.
+- Add an ADR only when a decision is hard to reverse, surprising without context, and the result of a real trade-off.
+- Keep security behavior explicit and honest; surface failures instead of hiding them.
+
+### 3. Verification
+
+Run the relevant checks before finishing:
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets
+```
+
+`Makefile` equivalents: `make fmt-check`, `make test`, `make check`, `make clippy`. Do not introduce new Clippy warnings; existing baseline warnings are not permission to weaken lint checks. Debian packaging changes additionally require `make deb` or container verification as documented in `README.md` and `docs/specs/0005-debian-package.md`.
+
+Keep changes minimal and consistent with surrounding code. Do not add undocumented dependencies or alter Debian runtime dependencies without updating the packaging spec and verifier. Preserve existing comments unless asked to remove them.
+
+### 4. Review, Hard Violations, and Escalation
+
+- **Hard violations are blocking.** AI/agents MUST avoid hard violations and MUST NOT leave any hard violation unresolved before commit or push. Hard violations include documented-standard breaches, failing tests, spec/requirement mismatches, actual correctness/security/data-loss bugs, and version/changelog rule breaches. Baseline code-smell findings are judgement calls unless a documented repository standard makes them hard.
+- If a review or self-check finds a hard violation, fix it and re-run verification. Do not dismiss, suppress, ignore, or bypass it. If fixing it requires a product decision or would exceed the requested scope, stop and ask the user before proceeding.
+- **Ask the user when confused.** If AI/agents are confused, instructions conflict, requirements are ambiguous, facts are missing, or a decision affects behavior, security, scope, or versioning, stop and ask the user a concise question with context, options, and a recommendation. Do not guess, invent requirements, or silently choose.
+- Look up facts yourself when possible (read the repository, docs, tests, and tool output). The remaining decisions belong to the user; wait for the answer before acting.
+
+## Versioning and Changelog (Mandatory)
+
+This project MUST use [Semantic Versioning 2.0.0](https://semver.org/) for every change after version `0.1.0`.
+
+### Rules
+
+1. **Version source of truth:** `[package].version` in `Cargo.toml`. Keep the root `racktui` package version in `Cargo.lock` in sync.
+2. **Every change bumps the version** according to SemVer:
+   - MAJOR (`X.0.0`): incompatible public API or breaking changes once at `1.0.0+`.
+   - MINOR (`X.Y.0`): backward-compatible new functionality.
+   - PATCH (`X.Y.Z`): backward-compatible bug fixes and documentation/tooling corrections.
+   - While still in `0.y.z` initial development, treat new functionality or breaking changes as a MINOR bump (`0.(y+1).0`) and backward-compatible fixes as a PATCH bump (`0.y.(z+1)`). Do not reset or reuse an existing version.
+3. **All changes after version `0.1.0` MUST be recorded in `CHANGELOG.md`.** No change is complete until its changelog entry exists. Include feature, fix, security, packaging, documentation, and repository-governance changes.
+4. **Changelog format:** keep the newest version at the top. Each version section has an ISO date (`YYYY-MM-DD`) and categorized bullets such as `Added`, `Changed`, `Fixed`, `Removed`, `Security`, and `Documentation`. Mention user-visible behavior and any notable internal/tooling changes. Do not rewrite released changelog history except to correct factual errors.
+5. **Release tags:** tags use `v<version>` and MUST exactly match `Cargo.toml` (for example `v0.2.0` for version `0.2.0`). The GitHub Release workflow enforces this match before building/publishing.
+6. **Do not leave unreleased changes undocumented.** If a change is made after `0.1.0` and before a release, bump the next SemVer version and document it in `CHANGELOG.md` as part of the change.
+
+### Definition of Done
+
+A change is done only when:
+
+- spec and failing test were added/updated first (for behavior changes),
+- implementation and public-seam tests pass,
+- docs/glossary/man page are updated when behavior or interface changed,
+- `Cargo.toml` and `Cargo.lock` versions follow SemVer,
+- `CHANGELOG.md` contains an entry for the change,
+- `cargo fmt --all -- --check`, `cargo test --locked --all-targets`, and `cargo clippy --locked --all-targets` have been run.

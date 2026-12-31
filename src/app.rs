@@ -282,6 +282,53 @@ pub struct TerminalTab {
     pub closed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalPos {
+    pub row: u16,
+    pub col: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSelection {
+    pub anchor: TerminalPos,
+    pub focus: TerminalPos,
+    pub dragging: bool,
+    pub moved: bool,
+}
+
+impl TerminalSelection {
+    fn normalized(&self) -> (TerminalPos, TerminalPos) {
+        if (self.anchor.row, self.anchor.col) <= (self.focus.row, self.focus.col) {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    pub fn contains(&self, row: u16, col: u16) -> bool {
+        let (start, end) = self.normalized();
+        if row < start.row || row > end.row {
+            return false;
+        }
+        if start.row == end.row {
+            return col >= start.col && col <= end.col;
+        }
+        if row == start.row {
+            return col >= start.col;
+        }
+        if row == end.row {
+            return col <= end.col;
+        }
+        true
+    }
+
+    fn text(&self, screen: &vt100::Screen) -> String {
+        let (start, end) = self.normalized();
+        let end_col = end.col.saturating_add(1);
+        screen.contents_between(start.row, start.col, end.row, end_col)
+    }
+}
+
 pub struct ActiveTransfer {
     pub label: String,
     pub bytes: u64,
@@ -384,6 +431,8 @@ pub struct MainState {
     pub tabs: Vec<TerminalTab>,
     pub active_tab: Option<usize>,
     pub terminal_focus: bool,
+    pub terminal_area: Rect,
+    pub terminal_selection: Option<TerminalSelection>,
     pub prefix_pending: bool,
     pub next_tab_id: u64,
     pub overlay: Overlay,
@@ -425,6 +474,8 @@ impl MainState {
             tabs: Vec::new(),
             active_tab: None,
             terminal_focus: false,
+            terminal_area: Rect::default(),
+            terminal_selection: None,
             prefix_pending: false,
             next_tab_id: 1,
             overlay: Overlay::None,
@@ -510,6 +561,10 @@ impl MainState {
 
     pub fn selected_tunnel(&self) -> Option<&Tunnel> {
         self.data.tunnels.get(self.tunnel_sel)
+    }
+
+    pub fn clear_terminal_selection(&mut self) {
+        self.terminal_selection = None;
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -1278,13 +1333,23 @@ impl App {
             Mode::Main(main) if matches!(main.overlay, Overlay::None) && main.terminal_focus
         );
         if to_terminal {
+            let mut bracketed = false;
             if let Mode::Main(main) = &mut self.mode
                 && let Some(idx) = main.active_tab
                 && let Some(tab) = main.tabs.get_mut(idx)
             {
+                bracketed = tab.parser.screen().bracketed_paste();
                 tab.parser.screen_mut().set_scrollback(0);
             }
-            self.send_terminal_data(text.as_bytes().to_vec());
+            let mut bytes = Vec::with_capacity(text.len() + 12);
+            if bracketed {
+                bytes.extend_from_slice(b"\x1b[200~");
+            }
+            bytes.extend_from_slice(text.as_bytes());
+            if bracketed {
+                bytes.extend_from_slice(b"\x1b[201~");
+            }
+            self.send_terminal_data(bytes);
             return;
         }
         let text = text.trim_end_matches(['\r', '\n']);
@@ -1687,6 +1752,7 @@ impl App {
         let Mode::Main(main) = &mut self.mode else {
             return;
         };
+        main.clear_terminal_selection();
         match key.code {
             KeyCode::Char('l') => {
                 self.lock();
@@ -1753,6 +1819,7 @@ impl App {
 
     fn send_terminal_data(&mut self, data: Vec<u8>) {
         if let Mode::Main(main) = &mut self.mode {
+            main.clear_terminal_selection();
             if let Some(idx) = main.active_tab {
                 if let Some(tab) = main.tabs.get(idx) {
                     if let Some(tx) = &tab.cmd_tx {
@@ -1791,6 +1858,7 @@ impl App {
         let Mode::Main(main) = &mut self.mode else {
             return;
         };
+        main.clear_terminal_selection();
         let Some(idx) = main.active_tab else {
             return;
         };
@@ -1808,6 +1876,106 @@ impl App {
         screen.set_scrollback(next);
     }
 
+    fn terminal_cell_pos(&self, mouse: &MouseEvent, clamp_to_area: bool) -> Option<TerminalPos> {
+        let Mode::Main(main) = &self.mode else {
+            return None;
+        };
+        let area = main.terminal_area;
+        if area.width == 0 || area.height == 0 {
+            return None;
+        }
+        if !clamp_to_area && !area.contains((mouse.column, mouse.row).into()) {
+            return None;
+        }
+        let tab = main.active_tab.and_then(|idx| main.tabs.get(idx))?;
+        let (rows, cols) = tab.parser.screen().size();
+        let max_row = rows
+            .get()
+            .saturating_sub(1)
+            .min(area.height.saturating_sub(1));
+        let max_col = cols
+            .get()
+            .saturating_sub(1)
+            .min(area.width.saturating_sub(1));
+        let row = mouse.row.saturating_sub(area.y).min(max_row);
+        let col = mouse.column.saturating_sub(area.x).min(max_col);
+        Some(TerminalPos { row, col })
+    }
+
+    fn start_terminal_selection(&mut self, mouse: MouseEvent) {
+        let Some(pos) = self.terminal_cell_pos(&mouse, false) else {
+            return;
+        };
+        if let Mode::Main(main) = &mut self.mode {
+            main.terminal_selection = Some(TerminalSelection {
+                anchor: pos,
+                focus: pos,
+                dragging: true,
+                moved: false,
+            });
+        }
+    }
+
+    fn drag_terminal_selection(&mut self, mouse: MouseEvent) {
+        let Some(pos) = self.terminal_cell_pos(&mouse, true) else {
+            return;
+        };
+        if let Mode::Main(main) = &mut self.mode
+            && let Some(selection) = main.terminal_selection.as_mut()
+            && selection.dragging
+        {
+            selection.focus = pos;
+            selection.moved = true;
+        }
+    }
+
+    fn finish_terminal_selection(&mut self, mouse: MouseEvent) {
+        let Some(pos) = self.terminal_cell_pos(&mouse, true) else {
+            return;
+        };
+        let text = {
+            let Mode::Main(main) = &mut self.mode else {
+                return;
+            };
+            let Some(mut selection) = main.terminal_selection else {
+                return;
+            };
+            if !selection.dragging {
+                return;
+            }
+            selection.focus = pos;
+            selection.dragging = false;
+            if !selection.moved {
+                main.clear_terminal_selection();
+                None
+            } else {
+                let Some(tab) = main.active_tab.and_then(|idx| main.tabs.get(idx)) else {
+                    main.clear_terminal_selection();
+                    return;
+                };
+                let text = selection.text(tab.parser.screen());
+                if text.trim().is_empty() {
+                    main.clear_terminal_selection();
+                    None
+                } else {
+                    main.terminal_selection = Some(selection);
+                    Some(text)
+                }
+            }
+        };
+        let Some(text) = text else {
+            return;
+        };
+        let token = self.clipboard.copy(&text);
+        self.pending_copy = Some(PendingCopy {
+            token,
+            target: CopyTarget::Main("Terminal Selection copied to clipboard; clears in 2 minutes"),
+        });
+        if let Mode::Main(main) = &mut self.mode {
+            main.set_status("copying Terminal Selection...");
+        }
+    }
+
     fn handle_terminal_mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
@@ -1818,8 +1986,19 @@ impl App {
                 self.scroll_active_terminal(-3);
                 return;
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.drag_terminal_selection(mouse);
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.finish_terminal_selection(mouse);
+                return;
+            }
             MouseEventKind::Down(MouseButton::Left) => {}
             _ => return,
+        }
+        if let Mode::Main(main) = &mut self.mode {
+            main.clear_terminal_selection();
         }
         let pos = (mouse.column, mouse.row);
         let zones = self.click_zones.clone();
@@ -1846,6 +2025,7 @@ impl App {
                 return;
             }
         }
+        self.start_terminal_selection(mouse);
     }
 
     fn handle_main_overlay_key(&mut self, key: KeyEvent) {
@@ -4139,9 +4319,16 @@ impl App {
             }
             AppEvent::TerminalData { tab_id, data } => {
                 if let Mode::Main(main) = &mut self.mode {
+                    let active = main
+                        .active_tab
+                        .and_then(|idx| main.tabs.get(idx))
+                        .is_some_and(|tab| tab.id == tab_id);
                     if let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.parser.process(&data);
                         tab.status.clear();
+                    }
+                    if active {
+                        main.clear_terminal_selection();
                     }
                 }
             }
