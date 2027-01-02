@@ -28,4 +28,4 @@ Keep keyboard hints under lock and Change-Password secret input fields fully rea
 - **And** all controls stay inside 72x20.
 
 ## Test Mapping
-- `lock_password_hint_fits_without_truncation` (`tests/ui_redesign_spec.rs`) — HINT-1, HINT-2, HINT-3
+- `lock_password_hint_fits_without_truncation` (`tests/specs/ui_redesign_spec.rs`) — HINT-1, HINT-2, HINT-3

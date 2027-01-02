@@ -948,7 +948,7 @@ fn spec_requirements_are_mapped_to_tests_and_process_seam_is_documented() {
         .collect();
     assert!(!requirement_ids.is_empty(), "spec has requirement IDs");
 
-    let test_source = read_repo_file("tests/security_advisory_spec.rs");
+    let test_source = read_repo_file("tests/specs/security_advisory_spec.rs");
     for id in requirement_ids {
         let mapping_line = mapping_section
             .lines()

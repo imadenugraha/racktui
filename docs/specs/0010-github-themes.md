@@ -27,8 +27,8 @@ Provide explicit GitHub Dark and GitHub White palettes so Racktui UI contrast do
 - **Then** the background is `#FFFFFF`, bars are `#F6F8FA` with `#1F2328` text, and the too-small notice uses `#9A6700`.
 
 ## Test Mapping
-- `paths_layout_and_default_config`, `config_overrides_and_defaults` (`tests/storage_spec.rs`) — THEME-1
-- `github_unknown_theme_falls_back_to_dark_palette` (`tests/critical_safety_spec.rs`) — THEME-1
-- `github_dark_theme_renders_explicit_dark_palette` (`tests/critical_safety_spec.rs`) — THEME-2, THEME-4, THEME-5
-- `github_white_theme_renders_light_palette` (`tests/critical_safety_spec.rs`) — THEME-3, THEME-4, THEME-5
-- `github_theme_palettes_meet_wcag_aa` (`tests/critical_safety_spec.rs`) — THEME-4, THEME-5
+- `paths_layout_and_default_config`, `config_overrides_and_defaults` (`tests/specs/storage_spec.rs`) — THEME-1
+- `github_unknown_theme_falls_back_to_dark_palette` (`tests/specs/critical_safety_spec.rs`) — THEME-1
+- `github_dark_theme_renders_explicit_dark_palette` (`tests/specs/critical_safety_spec.rs`) — THEME-2, THEME-4, THEME-5
+- `github_white_theme_renders_light_palette` (`tests/specs/critical_safety_spec.rs`) — THEME-3, THEME-4, THEME-5
+- `github_theme_palettes_meet_wcag_aa` (`tests/specs/critical_safety_spec.rs`) — THEME-4, THEME-5

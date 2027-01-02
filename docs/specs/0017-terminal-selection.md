@@ -41,16 +41,16 @@ Allow mouse drag selection of visible text in the embedded SSH terminal, copy it
 - **Then** the text is sent raw when disabled and wrapped with `ESC[200~`/`ESC[201~` when enabled.
 
 ## Test Mapping
-- `terminal_drag_copies_linear_selection_through_clipboard_and_highlights_it` (`tests/terminal_selection_spec.rs`) — TSEL-1, TSEL-2
-- `terminal_selection_copies_visible_scrollback_text` (`tests/terminal_selection_spec.rs`) — TSEL-1, TSEL-2
-- `terminal_single_click_and_blank_drag_do_not_copy` (`tests/terminal_selection_spec.rs`) — TSEL-2 (covers single click and multi-row blank/whitespace-only drags)
-- `terminal_selection_clears_on_typing_wheel_paste_output_and_resize` (`tests/terminal_selection_spec.rs`) — TSEL-3
-- `terminal_tab_and_ui_clicks_still_work_and_clear_selection` (`tests/terminal_selection_spec.rs`) — TSEL-1, TSEL-3
-- `terminal_new_click_or_drag_clears_selection` (`tests/terminal_selection_spec.rs`) — TSEL-3
-- `terminal_resize_below_minimum_clears_selection` (`tests/terminal_selection_spec.rs`) — TSEL-3
-- `terminal_keyboard_tab_switch_clears_selection` (`tests/terminal_selection_spec.rs`) — TSEL-3
-- `terminal_selection_copy_clears_after_two_minutes_and_on_lock` (`tests/terminal_selection_spec.rs`) — TSEL-2
-- `terminal_selection_copy_clears_on_exit` (`tests/terminal_selection_spec.rs`) — TSEL-2
-- `terminal_selection_copy_failure_shows_non_secret_error` (`tests/terminal_selection_spec.rs`) — TSEL-2
-- `terminal_initialization_enables_mouse_capture_when_configured` (`tests/cli_spec.rs`) — TSEL-1
-- `terminal_paste_wraps_only_when_remote_bracketed_paste_is_enabled` (`tests/terminal_selection_spec.rs`) — TSEL-4
+- `terminal_drag_copies_linear_selection_through_clipboard_and_highlights_it` (`tests/specs/terminal_selection_spec.rs`) — TSEL-1, TSEL-2
+- `terminal_selection_copies_visible_scrollback_text` (`tests/specs/terminal_selection_spec.rs`) — TSEL-1, TSEL-2
+- `terminal_single_click_and_blank_drag_do_not_copy` (`tests/specs/terminal_selection_spec.rs`) — TSEL-2 (covers single click and multi-row blank/whitespace-only drags)
+- `terminal_selection_clears_on_typing_wheel_paste_output_and_resize` (`tests/specs/terminal_selection_spec.rs`) — TSEL-3
+- `terminal_tab_and_ui_clicks_still_work_and_clear_selection` (`tests/specs/terminal_selection_spec.rs`) — TSEL-1, TSEL-3
+- `terminal_new_click_or_drag_clears_selection` (`tests/specs/terminal_selection_spec.rs`) — TSEL-3
+- `terminal_resize_below_minimum_clears_selection` (`tests/specs/terminal_selection_spec.rs`) — TSEL-3
+- `terminal_keyboard_tab_switch_clears_selection` (`tests/specs/terminal_selection_spec.rs`) — TSEL-3
+- `terminal_selection_copy_clears_after_two_minutes_and_on_lock` (`tests/specs/terminal_selection_spec.rs`) — TSEL-2
+- `terminal_selection_copy_clears_on_exit` (`tests/specs/terminal_selection_spec.rs`) — TSEL-2
+- `terminal_selection_copy_failure_shows_non_secret_error` (`tests/specs/terminal_selection_spec.rs`) — TSEL-2
+- `terminal_initialization_enables_mouse_capture_when_configured` (`tests/specs/cli_spec.rs`) — TSEL-1
+- `terminal_paste_wraps_only_when_remote_bracketed_paste_is_enabled` (`tests/specs/terminal_selection_spec.rs`) — TSEL-4

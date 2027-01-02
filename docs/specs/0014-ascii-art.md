@@ -53,11 +53,11 @@ Canonical wordmark:
 - **Then** no wordmark appears; CLI output still prints package version or usage and paths without touching XDG state.
 
 ## Test Mapping
-- `ascii_art_renders_centered_on_lock_screen` (`tests/ui_redesign_spec.rs`) — WMK-2
-- `ascii_art_hides_at_minimum_viewport_without_covering_controls` (`tests/ui_redesign_spec.rs`) — WMK-3
-- `ascii_art_uses_active_theme_and_ascii_only` (`tests/ui_redesign_spec.rs`) — WMK-1, WMK-4
-- `ascii_art_respects_lock_scope` (`tests/ui_redesign_spec.rs`) — WMK-2, WMK-6
-- `ascii_art_revalidates_on_resize` (`tests/ui_redesign_spec.rs`) — WMK-3
-- `readme_banner_matches_tui_wordmark` (`tests/ui_redesign_spec.rs`) — WMK-1, WMK-5
-- `version_flags_print_package_version_without_touching_xdg_state` (`tests/cli_spec.rs`) — WMK-6
-- `help_flags_print_usage_and_paths_without_touching_xdg_state` (`tests/cli_spec.rs`) — WMK-6
+- `ascii_art_renders_centered_on_lock_screen` (`tests/specs/ui_redesign_spec.rs`) — WMK-2
+- `ascii_art_hides_at_minimum_viewport_without_covering_controls` (`tests/specs/ui_redesign_spec.rs`) — WMK-3
+- `ascii_art_uses_active_theme_and_ascii_only` (`tests/specs/ui_redesign_spec.rs`) — WMK-1, WMK-4
+- `ascii_art_respects_lock_scope` (`tests/specs/ui_redesign_spec.rs`) — WMK-2, WMK-6
+- `ascii_art_revalidates_on_resize` (`tests/specs/ui_redesign_spec.rs`) — WMK-3
+- `readme_banner_matches_tui_wordmark` (`tests/specs/ui_redesign_spec.rs`) — WMK-1, WMK-5
+- `version_flags_print_package_version_without_touching_xdg_state` (`tests/specs/cli_spec.rs`) — WMK-6
+- `help_flags_print_usage_and_paths_without_touching_xdg_state` (`tests/specs/cli_spec.rs`) — WMK-6

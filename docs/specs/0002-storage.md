@@ -23,7 +23,7 @@ and prevent two processes from corrupting the same Vault.
 - **Then** it returns an error; after dropping the first, acquire succeeds.
 
 ## Test Mapping
-- `paths_layout_and_default_config`, `config_overrides_and_defaults` (`tests/storage_spec.rs`) — STORAGE-1, STORAGE-2
-- `write_private_sets_0600_and_is_atomic` (`tests/storage_spec.rs`) — STORAGE-3
-- `backup_vault_copies_existing_vault` (`tests/storage_spec.rs`) — STORAGE-4
-- `instance_lock_is_exclusive_until_dropped` (`tests/storage_spec.rs`) — STORAGE-5
+- `paths_layout_and_default_config`, `config_overrides_and_defaults` (`tests/specs/storage_spec.rs`) — STORAGE-1, STORAGE-2
+- `write_private_sets_0600_and_is_atomic` (`tests/specs/storage_spec.rs`) — STORAGE-3
+- `backup_vault_copies_existing_vault` (`tests/specs/storage_spec.rs`) — STORAGE-4
+- `instance_lock_is_exclusive_until_dropped` (`tests/specs/storage_spec.rs`) — STORAGE-5

@@ -43,14 +43,14 @@ Make security-critical lock, Vault replacement, host-key trust, and export flows
 - **Then** no export file is written and the form reports that passphrases do not match.
 
 ## Test Mapping
-- `lock_screen_shortcuts_route_recovery_generate_copy_paste_and_quit` (`tests/critical_safety_spec.rs`) — CSF-1
-- `change_password_overlay_buttons_show_shortcuts` (`tests/critical_safety_spec.rs`) — CSF-1
-- `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/critical_safety_spec.rs`) — CSF-2
-- `import_requires_replacement_confirmation_and_backs_up_first` (`tests/critical_safety_spec.rs`) — CSF-2, CSF-5
-- `host_key_mismatch_prompt_carries_trusted_fingerprint` (`tests/ssh_boundary_spec.rs`) — CSF-3
-- `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/critical_safety_spec.rs`) — CSF-3
-- `github_dark_theme_renders_explicit_dark_palette` (`tests/critical_safety_spec.rs`) — CSF-4
-- `github_white_theme_renders_light_palette` (`tests/critical_safety_spec.rs`) — CSF-4
-- `github_theme_palettes_meet_wcag_aa` (`tests/critical_safety_spec.rs`) — CSF-4
-- `import_backup_failure_aborts_without_overwrite` (`tests/critical_safety_spec.rs`) — CSF-5
-- `export_passphrase_requires_matching_confirmation_and_writes_file` (`tests/critical_safety_spec.rs`) — CSF-6
+- `lock_screen_shortcuts_route_recovery_generate_copy_paste_and_quit` (`tests/specs/critical_safety_spec.rs`) — CSF-1
+- `change_password_overlay_buttons_show_shortcuts` (`tests/specs/critical_safety_spec.rs`) — CSF-1
+- `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/specs/critical_safety_spec.rs`) — CSF-2
+- `import_requires_replacement_confirmation_and_backs_up_first` (`tests/specs/critical_safety_spec.rs`) — CSF-2, CSF-5
+- `host_key_mismatch_prompt_carries_trusted_fingerprint` (`tests/specs/ssh_boundary_spec.rs`) — CSF-3
+- `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/specs/critical_safety_spec.rs`) — CSF-3
+- `github_dark_theme_renders_explicit_dark_palette` (`tests/specs/critical_safety_spec.rs`) — CSF-4
+- `github_white_theme_renders_light_palette` (`tests/specs/critical_safety_spec.rs`) — CSF-4
+- `github_theme_palettes_meet_wcag_aa` (`tests/specs/critical_safety_spec.rs`) — CSF-4
+- `import_backup_failure_aborts_without_overwrite` (`tests/specs/critical_safety_spec.rs`) — CSF-5
+- `export_passphrase_requires_matching_confirmation_and_writes_file` (`tests/specs/critical_safety_spec.rs`) — CSF-6

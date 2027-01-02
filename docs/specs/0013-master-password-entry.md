@@ -37,10 +37,10 @@ Enter every Master Password and Backup Code field by physical keyboard, paste fr
 - **Then** the Backup Code field accepts keyboard typing through the same secret input used for Master Password entry.
 
 ## Test Mapping
-- `master_password_fields_accept_keyboard_entry` (`tests/critical_safety_spec.rs`) — MPE-1
-- `lock_screen_shortcuts_route_recovery_generate_copy_paste_and_quit` (`tests/critical_safety_spec.rs`) — MPE-2, MPE-4, MPE-5
-- `form_paste_failure_shows_actionable_error_and_success_clears_it` (`tests/ui_redesign_spec.rs`) — MPE-2
-- `clipboard_read_async_returns_first_available_backend_content` (`tests/clipboard_spec.rs`) — MPE-2
-- `generate_master_password_meets_strength_rules` (`tests/vault_spec.rs`) — MPE-3
-- `generated_password_prefills_confirmation_step` (`tests/critical_safety_spec.rs`) — MPE-4
+- `master_password_fields_accept_keyboard_entry` (`tests/specs/critical_safety_spec.rs`) — MPE-1
+- `lock_screen_shortcuts_route_recovery_generate_copy_paste_and_quit` (`tests/specs/critical_safety_spec.rs`) — MPE-2, MPE-4, MPE-5
+- `form_paste_failure_shows_actionable_error_and_success_clears_it` (`tests/specs/ui_redesign_spec.rs`) — MPE-2
+- `clipboard_read_async_returns_first_available_backend_content` (`tests/specs/clipboard_spec.rs`) — MPE-2
+- `generate_master_password_meets_strength_rules` (`tests/specs/vault_spec.rs`) — MPE-3
+- `generated_password_prefills_confirmation_step` (`tests/specs/critical_safety_spec.rs`) — MPE-4
 - Backup Code entry uses the same keyboard secret input, covered by `master_password_fields_accept_keyboard_entry` and `lock_screen_shortcuts_route_recovery_generate_copy_paste_and_quit` — MPE-5

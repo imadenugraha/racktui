@@ -28,4 +28,4 @@ Publish GitHub Releases with a `.tar.gz` asset containing the compiled `racktui`
 - **Then** it checks out that tag and publishes or updates its release asset.
 
 ## Test Mapping
-- `release_workflow_builds_and_publishes_tar_gz_binary` (`tests/release_workflow_spec.rs`) — REL-1..REL-6
+- `release_workflow_builds_and_publishes_tar_gz_binary` (`tests/specs/release_workflow_spec.rs`) — REL-1..REL-6

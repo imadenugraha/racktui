@@ -103,7 +103,7 @@ Semua copy dari Racktui melewati satu layanan clipboard non-blocking yang mencob
 
 ## Test Mapping
 
-All tests live in `tests/clipboard_spec.rs` at the `racktui::clipboard` public seam (plus the `App` boundary for Host/Key and TUI lifecycle integration). Every service test injects fake backends and a fake clock through `ClipboardService::new`/`with_timeout`, proving the public injectable seam (user story 31).
+All tests live in `tests/specs/clipboard_spec.rs` at the `racktui::clipboard` public seam (plus the `App` boundary for Host/Key and TUI lifecycle integration). Every service test injects fake backends and a fake clock through `ClipboardService::new`/`with_timeout`, proving the public injectable seam (user story 31).
 
 - `copy_writes_every_available_backend_and_arms_120s_deadline` — user stories 1–3, 7–10, 13, 31, 32; all usable backends attempted, unavailable skipped, copy arms 120s deadline.
 - `content_stays_until_120s_then_clears_at_exactly_120s` — user stories 4–6, 14, 24, 31, 32; usable at 119s, clears at exactly 120s, idempotent expiry poll.

@@ -32,8 +32,8 @@ Make clipboard paste work and be discoverable in all text and masked fields of H
 - **Then** paste reads are accepted.
 
 ## Test Mapping
-- `new_host_address_pastes_from_clipboard` (`tests/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3
-- `lock_import_fields_accept_clipboard_paste` (`tests/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3
-- `form_paste_failure_shows_actionable_error_and_success_clears_it` (`tests/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3, FORMCLIP-4
-- `clipboard_read_async_returns_first_available_backend_content` (`tests/clipboard_spec.rs`) — FORMCLIP-1
+- `new_host_address_pastes_from_clipboard` (`tests/specs/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3
+- `lock_import_fields_accept_clipboard_paste` (`tests/specs/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3
+- `form_paste_failure_shows_actionable_error_and_success_clears_it` (`tests/specs/ui_redesign_spec.rs`) — FORMCLIP-1, FORMCLIP-2, FORMCLIP-3, FORMCLIP-4
+- `clipboard_read_async_returns_first_available_backend_content` (`tests/specs/clipboard_spec.rs`) — FORMCLIP-1
 - `wayland_availability_accepts_paste_only` (`src/clipboard.rs` unit test) — FORMCLIP-5

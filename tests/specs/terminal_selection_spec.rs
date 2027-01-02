@@ -1,10 +1,9 @@
-mod support;
-
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::{FakeBackend, FakeClock};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -18,7 +17,6 @@ use racktui::ui_events::{AppEvent, TerminalCmd};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
-use support::{FakeBackend, FakeClock};
 use tokio::sync::mpsc;
 
 const ACCENT_BG: Color = Color::Rgb(0x58, 0xa6, 0xff);

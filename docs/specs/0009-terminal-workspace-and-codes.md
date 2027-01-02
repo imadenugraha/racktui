@@ -37,6 +37,6 @@ Make the UI a visible, first-class workspace next to terminal tabs, show Backup 
 - **Then** they use the active theme palette, one accent color, single-line borders, and bold labels.
 
 ## Test Mapping
-- `terminal_ui_switcher_is_visible_clickable_and_keyboard_accessible` (`tests/ui_redesign_spec.rs`) — UIR-1, UIR-5
-- `backup_codes_modal_centers_copies_selected_and_all_codes` (`tests/ui_redesign_spec.rs`) — UIR-2, UIR-3, UIR-5
-- `disconnect_keeps_terminal_tab_focused_and_shows_closed_state` (`tests/ui_redesign_spec.rs`) — UIR-4
+- `terminal_ui_switcher_is_visible_clickable_and_keyboard_accessible` (`tests/specs/ui_redesign_spec.rs`) — UIR-1, UIR-5
+- `backup_codes_modal_centers_copies_selected_and_all_codes` (`tests/specs/ui_redesign_spec.rs`) — UIR-2, UIR-3, UIR-5
+- `disconnect_keeps_terminal_tab_focused_and_shows_closed_state` (`tests/specs/ui_redesign_spec.rs`) — UIR-4

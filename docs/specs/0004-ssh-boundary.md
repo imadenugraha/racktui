@@ -24,8 +24,8 @@ port-forwarding Tunnels.
 - **Then** data written to the Tunnel comes back from the echo server.
 
 ## Test Mapping
-- `password_auth_connect_and_wrong_password_rejected`, `private_key_auth_connect` (`tests/ssh_boundary_spec.rs`) — SSH-1
-- `unknown_host_key_prompt_accept_reject_and_known_host` (`tests/ssh_boundary_spec.rs`) — SSH-2
-- `terminal_pty_echo_and_close` (`tests/ssh_boundary_spec.rs`) — SSH-3
-- `sftp_upload_download_list_rename_delete` (`tests/ssh_boundary_spec.rs`) — SSH-4
-- `local_and_dynamic_tunnel_forward_data`, `remote_forward_requests_tcpip_forward` (`tests/ssh_boundary_spec.rs`) — SSH-5
+- `password_auth_connect_and_wrong_password_rejected`, `private_key_auth_connect` (`tests/specs/ssh_boundary_spec.rs`) — SSH-1
+- `unknown_host_key_prompt_accept_reject_and_known_host` (`tests/specs/ssh_boundary_spec.rs`) — SSH-2
+- `terminal_pty_echo_and_close` (`tests/specs/ssh_boundary_spec.rs`) — SSH-3
+- `sftp_upload_download_list_rename_delete` (`tests/specs/ssh_boundary_spec.rs`) — SSH-4
+- `local_and_dynamic_tunnel_forward_data`, `remote_forward_requests_tcpip_forward` (`tests/specs/ssh_boundary_spec.rs`) — SSH-5

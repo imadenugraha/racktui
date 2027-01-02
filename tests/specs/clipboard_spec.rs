@@ -1,11 +1,10 @@
-mod support;
-
 use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::support::{FakeBackend, FakeClock, wait_until};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use racktui::app::{App, MainState, Mode, TerminalTab, Unlocked};
 use racktui::clipboard::{
@@ -15,7 +14,6 @@ use racktui::clipboard::{
 use racktui::crypto::create_vault;
 use racktui::model::{Host, SshKeyRecord, VaultData};
 use racktui::storage::{Config, Paths};
-use support::{FakeBackend, FakeClock, wait_until};
 use tokio::sync::mpsc;
 
 fn backend(backend: &Arc<FakeBackend>) -> Arc<dyn ClipboardBackend> {
@@ -562,10 +560,7 @@ fn timed_out_copy_late_write_cannot_overwrite_newer_copy() {
     assert_eq!(backend_a.content(), Some("secret-B".to_string()));
 
     gate.release();
-    assert!(wait_until(|| {
-        let content = backend_a.content();
-        content.is_none() || content.as_deref() == Some("secret-B")
-    }));
+    assert!(wait_until(|| backend_a.content().is_none()));
     let final_content = backend_a.content();
     assert_ne!(final_content.as_deref(), Some("secret-A"));
     assert!(

@@ -29,9 +29,9 @@ or a single-use **Backup Code**, and move it via encrypted **Export**/**Import**
 - **Then** `backup_wraps` is empty and the data unlocks with that passphrase.
 
 ## Test Mapping
-- `master_password_roundtrip_and_wrong_password_rejected`, `short_master_password_rejected` (`tests/vault_spec.rs`) — VAULT-1
-- `backup_codes_unlock_vault` (`tests/vault_spec.rs`) — VAULT-2
-- `rotation_invalidates_old_password_and_codes` (`tests/vault_spec.rs`) — VAULT-3
-- `export_has_no_backup_codes_and_roundtrips`, `export_passphrase_enforces_minimum` (`tests/vault_spec.rs`) — VAULT-4
-- `tampered_ciphertext_rejected`, `parse_rejects_bad_magic_or_version` (`tests/vault_spec.rs`) — VAULT-5
-- `with_data_preserves_unlock_paths` (`tests/vault_spec.rs`) — VAULT-6
+- `master_password_roundtrip_and_wrong_password_rejected`, `short_master_password_rejected` (`tests/specs/vault_spec.rs`) — VAULT-1
+- `backup_codes_unlock_vault` (`tests/specs/vault_spec.rs`) — VAULT-2
+- `rotation_invalidates_old_password_and_codes` (`tests/specs/vault_spec.rs`) — VAULT-3
+- `export_has_no_backup_codes_and_roundtrips`, `export_passphrase_enforces_minimum` (`tests/specs/vault_spec.rs`) — VAULT-4
+- `tampered_ciphertext_rejected`, `parse_rejects_bad_magic_or_version` (`tests/specs/vault_spec.rs`) — VAULT-5
+- `with_data_preserves_unlock_paths` (`tests/specs/vault_spec.rs`) — VAULT-6

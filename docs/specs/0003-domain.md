@@ -23,8 +23,8 @@ Known Host fingerprints are judged, and which Tunnels are valid.
 - **Then** one entry remains and its verdict is `Trusted`.
 
 ## Test Mapping
-- `visible_hosts_respect_folder_and_case_insensitive_query` (`tests/domain_spec.rs`) — DOMAIN-1
-- `parse_tags_trims_dedupes_and_parses_ports` (`tests/domain_spec.rs`) — DOMAIN-2
-- `host_key_verdict_and_trust_replacement` (`tests/domain_spec.rs`) — DOMAIN-3
-- `tunnel_validation_rules` (`tests/domain_spec.rs`) — DOMAIN-4
-- `tunnel_route_formatting` (`tests/domain_spec.rs`) — DOMAIN-5
+- `visible_hosts_respect_folder_and_case_insensitive_query` (`tests/specs/domain_spec.rs`) — DOMAIN-1
+- `parse_tags_trims_dedupes_and_parses_ports` (`tests/specs/domain_spec.rs`) — DOMAIN-2
+- `host_key_verdict_and_trust_replacement` (`tests/specs/domain_spec.rs`) — DOMAIN-3
+- `tunnel_validation_rules` (`tests/specs/domain_spec.rs`) — DOMAIN-4
+- `tunnel_route_formatting` (`tests/specs/domain_spec.rs`) — DOMAIN-5

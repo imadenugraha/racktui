@@ -819,7 +819,7 @@ fn ascii_art_revalidates_on_resize() {
 
 #[test]
 fn readme_banner_matches_tui_wordmark() {
-    let readme = include_str!("../README.md");
+    let readme = include_str!("../../README.md");
     assert!(
         readme.starts_with("# Racktui\n\n```text\n"),
         "README must open with the banner text block"

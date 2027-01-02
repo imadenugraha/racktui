@@ -23,8 +23,8 @@ Let the user end an SFTP connection explicitly without quitting Racktui or leavi
 - **Then** the old handle receives an SFTP disconnect and it completes before the new connection starts.
 
 ## Test Mapping
-- `sftp_disconnect_button_and_ctrl_d_reset_transfer_session` (`tests/ui_redesign_spec.rs`) — SFTPDISC-1, SFTPDISC-2, SFTPDISC-3
-- `sftp_disconnect_closes_ssh_handle` (`tests/ssh_boundary_spec.rs`) — SFTPDISC-1, SFTPDISC-2, SFTPDISC-3, SFTPDISC-5
-- `sftp_disconnect_ignores_stale_events_after_reconnect` (`tests/sftp_disconnect_spec.rs`) — SFTPDISC-4
-- `sftp_reconnect_disconnects_old_handle_before_connect` (`tests/ssh_boundary_spec.rs`) — SFTPDISC-5
-- `sftp_disconnect_without_session_reports_error` (`tests/sftp_disconnect_spec.rs`) — SFTPDISC-6
+- `sftp_disconnect_button_and_ctrl_d_reset_transfer_session` (`tests/specs/ui_redesign_spec.rs`) — SFTPDISC-1, SFTPDISC-2, SFTPDISC-3
+- `sftp_disconnect_closes_ssh_handle` (`tests/specs/ssh_boundary_spec.rs`) — SFTPDISC-1, SFTPDISC-2, SFTPDISC-3, SFTPDISC-5
+- `sftp_disconnect_ignores_stale_events_after_reconnect` (`tests/specs/sftp_disconnect_spec.rs`) — SFTPDISC-4
+- `sftp_reconnect_disconnects_old_handle_before_connect` (`tests/specs/ssh_boundary_spec.rs`) — SFTPDISC-5
+- `sftp_disconnect_without_session_reports_error` (`tests/specs/sftp_disconnect_spec.rs`) — SFTPDISC-6

@@ -1,15 +1,13 @@
-mod support;
-
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::support::{FakeServer, TempDir, spawn_echo_server};
 use racktui::model::TunnelKind;
 use racktui::sftp::{self, SftpOp};
 use racktui::ssh;
 use racktui::tunnel;
 use racktui::ui_events::{AppEvent, TerminalCmd};
-use support::{FakeServer, TempDir, spawn_echo_server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
