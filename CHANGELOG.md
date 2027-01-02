@@ -4,6 +4,40 @@ All notable changes to Racktui are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2027-01-02
+
+### Added
+
+- Lock background notice: the lock screen shows active detached File Transfer/Tunnel counts.
+- `docs/specs/0018-ci-pipeline.md`, `docs/specs/0019-lock-session-boundaries.md`, and compact spec template; `docs/security-audit.md` records 1.0 readiness findings and residual risks.
+- GitHub Actions CI workflow running formatting, warning-free Clippy, and tests on Rust 1.89.0; `cargo-deny` dependency policy (`deny.toml`) replacing the Python advisory gate.
+- Single integration test crate (`tests/specs/main.rs` + per-spec modules) with shared support fixtures.
+
+### Changed
+
+- Split `src/app.rs` and `src/ui.rs` into feature modules under `src/app/` and `src/ui/` while preserving public `racktui::app::*` and `racktui::ui::*` paths.
+- Locking closes terminal sessions, cancels pending terminal/SFTP connects, rejects pending Host Key prompts, and clears the clipboard; active File Transfers and running Tunnels intentionally continue in the background with results replayed after unlock, and stale events from prior unlock generations are ignored.
+- Known Host trust/verdict is scoped per `address:port:key_type`; trusting one key type preserves other trusted key types.
+- Version bumped from `0.2.0` to `1.0.0` for the first compatibility release after the security and engineering readiness phases.
+
+### Fixed
+
+- Zeroized app-owned secret copies (Vault plaintext buffers, KEK/DEK temporaries, model/form/lock-flow passwords, clipboard workers, paste buffers, terminal connect clones).
+- `VaultKey` memory locking now fails closed when `mlock` fails instead of silently degrading.
+- Vault writes use a unique same-directory temp file, file fsync, atomic rename, parent-directory fsync, and temp cleanup on failure; corrupted or unsupported-version Vault bytes fail clearly without overwriting the file.
+- Envelope parsing rejects duplicate and out-of-range Backup Code wrap IDs.
+- Eliminated all Clippy warnings; CI enforces `clippy --locked --all-targets -- -D warnings`.
+
+### Removed
+
+- Python security advisory wrapper (`scripts/security_advisory_gate.py`), `.cargo/audit.toml`, and their old fixtures/tests; advisory policy now uses `cargo-deny` (`advisories`, `bans`, `sources`).
+- Legacy top-level `src/app.rs` and `src/ui.rs` file layout and per-file integration test binaries.
+
+### Documentation
+
+- Updated `README.md`, `racktui.1`, `AGENTS.md`, `GLOSSARY.md`, `PRODUCT.md`, `DESIGN.md`, `docs/security-advisory.md`, and capability specs for lock boundaries, known-host key types, storage/secret handling, cargo-deny, CI, compact specs, and test layout.
+- Filled the Apache-2.0 `LICENSE` copyright placeholder.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

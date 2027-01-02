@@ -816,6 +816,7 @@ fn clipboard_lifecycle_survives_terminal_tab_focus_and_module_changes_while_unlo
             id: 1,
             title: "tab".into(),
             cmd_tx: None,
+            abort: None,
             parser,
             status: String::new(),
             error: None,

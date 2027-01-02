@@ -8,6 +8,8 @@ use russh::keys::agent::client::AgentClient;
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
+use zeroize::Zeroize;
 
 use crate::domain::{HostKeyVerdict, host_key_verdict};
 use crate::model::{AuthMethod, Host, KnownHost, SshKeyRecord};
@@ -38,7 +40,13 @@ impl client::Handler for SshHandler {
         let key = server_public_key.public_key();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let key_type = key.algorithm().to_string();
-        let verdict = host_key_verdict(&self.known, &self.address, self.port, &fingerprint);
+        let verdict = host_key_verdict(
+            &self.known,
+            &self.address,
+            self.port,
+            &key_type,
+            &fingerprint,
+        );
         if verdict == HostKeyVerdict::Trusted {
             return Ok(true);
         }
@@ -46,7 +54,7 @@ impl client::Handler for SshHandler {
         let trusted_fingerprint = self
             .known
             .iter()
-            .find(|k| k.address == self.address && k.port == self.port)
+            .find(|k| k.address == self.address && k.port == self.port && k.key_type == key_type)
             .map(|k| k.fingerprint.clone());
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self.app_tx.send(AppEvent::HostKeyPrompt {
@@ -96,14 +104,16 @@ pub async fn authenticate(
     match host.auth {
         AuthMethod::Key => {
             let rec = key.ok_or_else(|| anyhow!("host has no key selected"))?;
-            let mut private = PrivateKey::from_openssh(&rec.private_key)?;
-            if private.is_encrypted() {
+            let private = PrivateKey::from_openssh(&rec.private_key)?;
+            let private = if private.is_encrypted() {
                 let pass = rec
                     .passphrase
                     .as_deref()
                     .ok_or_else(|| anyhow!("key is encrypted and has no passphrase stored"))?;
-                private = private.decrypt(pass)?;
-            }
+                private.decrypt(pass)?
+            } else {
+                private
+            };
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             let result = handle
                 .authenticate_publickey(
@@ -118,7 +128,7 @@ pub async fn authenticate(
         AuthMethod::Password => {
             let password = host
                 .password
-                .clone()
+                .as_deref()
                 .ok_or_else(|| anyhow!("host has no password stored"))?;
             let result = handle
                 .authenticate_password(host.user.clone(), password)
@@ -188,15 +198,15 @@ pub async fn connect(
 
 pub fn spawn_terminal(
     tab_id: u64,
-    host: Host,
-    key: Option<SshKeyRecord>,
+    mut host: Host,
+    mut key: Option<SshKeyRecord>,
     known: Vec<KnownHost>,
     app_tx: mpsc::UnboundedSender<AppEvent>,
     cols: u16,
     rows: u16,
-) -> mpsc::UnboundedSender<TerminalCmd> {
+) -> (mpsc::UnboundedSender<TerminalCmd>, AbortHandle) {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TerminalCmd>();
-    tokio::spawn(async move {
+    let join = tokio::spawn(async move {
         let _ = app_tx.send(AppEvent::TerminalStatus {
             tab_id,
             message: format!(
@@ -204,7 +214,17 @@ pub fn spawn_terminal(
                 host.user, host.address, host.port
             ),
         });
-        let handle = match connect(&host, key.as_ref(), &known, app_tx.clone(), None).await {
+        let connected = connect(&host, key.as_ref(), &known, app_tx.clone(), None).await;
+        if let Some(password) = &mut host.password {
+            password.zeroize();
+        }
+        if let Some(key) = &mut key {
+            key.private_key.zeroize();
+            if let Some(passphrase) = &mut key.passphrase {
+                passphrase.zeroize();
+            }
+        }
+        let handle = match connected {
             Ok(h) => h,
             Err(e) => {
                 let _ = app_tx.send(AppEvent::TerminalError {
@@ -281,5 +301,5 @@ pub fn spawn_terminal(
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         let _ = app_tx.send(AppEvent::TerminalClosed { tab_id });
     });
-    cmd_tx
+    (cmd_tx, join.abort_handle())
 }

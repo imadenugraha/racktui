@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use anyhow::Result;
 use directories::BaseDirs;
 use ratatui::layout::Rect;
 use russh::client::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
+
+use anyhow::Result;
+use zeroize::Zeroize;
 
 use crate::crypto::{Envelope, VaultKey};
 use crate::forms::*;
@@ -57,6 +59,14 @@ impl CodesOverlay {
             codes,
             selected: 0,
             feedback: None,
+        }
+    }
+}
+
+impl Drop for CodesOverlay {
+    fn drop(&mut self) {
+        for code in &mut self.codes {
+            code.zeroize();
         }
     }
 }
@@ -116,6 +126,19 @@ pub enum LockUi {
         backup: Option<PathBuf>,
         error: Option<String>,
     },
+}
+
+impl Drop for LockUi {
+    fn drop(&mut self) {
+        match self {
+            LockUi::SetupConfirm { first, .. }
+            | LockUi::BackupConfirm { first, .. }
+            | LockUi::ImportConfirm { first, .. } => first.zeroize(),
+            LockUi::ImportPassphrase { input, .. } => input.zeroize(),
+            LockUi::ImportReplace { password, .. } => password.zeroize(),
+            _ => {}
+        }
+    }
 }
 
 impl LockUi {
@@ -185,6 +208,7 @@ impl LockUi {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // Single app state; boxing would only add indirection.
 pub enum Mode {
     Lock(LockUi),
     ShowCodes(CodesUi),
@@ -227,10 +251,17 @@ pub struct ChangePwFlow {
     pub error: Option<String>,
 }
 
+impl Drop for ChangePwFlow {
+    fn drop(&mut self) {
+        self.first_new.zeroize();
+    }
+}
+
 pub struct TerminalTab {
     pub id: u64,
     pub title: String,
     pub cmd_tx: Option<mpsc::UnboundedSender<TerminalCmd>>,
+    pub abort: Option<AbortHandle>,
     pub parser: vt100::Parser,
     pub status: String,
     pub error: Option<String>,
@@ -296,6 +327,7 @@ pub struct TransferState {
     pub host_id: Option<String>,
     pub host_label: String,
     pub handle: Option<Arc<Handle<SshHandler>>>,
+    pub connect_abort: Option<AbortHandle>,
     pub connecting: bool,
     pub local_dir: PathBuf,
     pub local_entries: Vec<FileEntry>,
@@ -324,6 +356,7 @@ impl TransferState {
             host_id: None,
             host_label: String::new(),
             handle: None,
+            connect_abort: None,
             connecting: false,
             local_dir,
             local_entries,
@@ -348,6 +381,9 @@ impl TransferState {
         if let Some(active) = self.active.take() {
             active.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(abort) = self.connect_abort.take() {
+            abort.abort();
+        }
         self.connecting = false;
         self.host_id = None;
         self.host_label.clear();
@@ -362,6 +398,7 @@ impl TransferState {
 pub struct RunningTunnel {
     pub abort: AbortHandle,
     pub message: String,
+    pub active: bool,
 }
 
 pub struct MainState {
@@ -459,7 +496,7 @@ impl MainState {
                 .iter()
                 .filter(|f| f.parent_id.as_deref() == parent)
                 .collect();
-            children.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            children.sort_by_key(|a| a.name.to_lowercase());
             for f in children {
                 out.push((
                     Some(f.id.clone()),
@@ -544,12 +581,18 @@ impl MainState {
             if let Some(tx) = &tab.cmd_tx {
                 let _ = tx.send(TerminalCmd::Close);
             }
+            if let Some(abort) = &tab.abort {
+                abort.abort();
+            }
         }
         for (_, running) in self.running_tunnels.drain() {
             running.abort.abort();
         }
         if let Some(active) = &self.transfer.active {
             active.cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(abort) = self.transfer.connect_abort.take() {
+            abort.abort();
         }
         self.transfer.handle = None;
     }

@@ -97,7 +97,7 @@ fn render_status_bar(
         frame.buffer_mut().set_string(
             rect.x,
             rect.y,
-            &truncate(&format!(" {message}"), rect.width as usize),
+            truncate(&format!(" {message}"), rect.width as usize),
             Style::default().bg(bg).fg(fg).add_modifier(if error {
                 Modifier::BOLD
             } else {

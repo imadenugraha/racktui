@@ -33,6 +33,27 @@ pub struct Host {
     pub tags: Vec<String>,
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.id.zeroize();
+        self.label.zeroize();
+        self.address.zeroize();
+        self.user.zeroize();
+        if let Some(password) = &mut self.password {
+            password.zeroize();
+        }
+        if let Some(key_id) = &mut self.key_id {
+            key_id.zeroize();
+        }
+        if let Some(folder_id) = &mut self.folder_id {
+            folder_id.zeroize();
+        }
+        for tag in &mut self.tags {
+            tag.zeroize();
+        }
+    }
+}
+
 impl Host {
     pub fn new(label: String) -> Self {
         Self {
@@ -95,6 +116,19 @@ pub struct SshKeyRecord {
     pub public_key: String,
     #[serde(default)]
     pub passphrase: Option<String>,
+}
+
+impl Drop for SshKeyRecord {
+    fn drop(&mut self) {
+        self.id.zeroize();
+        self.name.zeroize();
+        self.algorithm.zeroize();
+        self.private_key.zeroize();
+        self.public_key.zeroize();
+        if let Some(passphrase) = &mut self.passphrase {
+            passphrase.zeroize();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +199,9 @@ impl Drop for VaultData {
             if let Some(k) = &mut h.key_id {
                 k.zeroize();
             }
+            if let Some(f) = &mut h.folder_id {
+                f.zeroize();
+            }
             for t in &mut h.tags {
                 t.zeroize();
             }
@@ -172,10 +209,14 @@ impl Drop for VaultData {
         for f in &mut self.folders {
             f.id.zeroize();
             f.name.zeroize();
+            if let Some(p) = &mut f.parent_id {
+                p.zeroize();
+            }
         }
         for k in &mut self.keys {
             k.id.zeroize();
             k.name.zeroize();
+            k.algorithm.zeroize();
             k.private_key.zeroize();
             k.public_key.zeroize();
             if let Some(p) = &mut k.passphrase {
@@ -185,11 +226,13 @@ impl Drop for VaultData {
         for t in &mut self.tunnels {
             t.id.zeroize();
             t.name.zeroize();
+            t.host_id.zeroize();
             t.bind_addr.zeroize();
             t.target_host.zeroize();
         }
         for k in &mut self.known_hosts {
             k.address.zeroize();
+            k.key_type.zeroize();
             k.fingerprint.zeroize();
         }
     }

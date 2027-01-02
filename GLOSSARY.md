@@ -17,7 +17,7 @@ Kode sekali pakai yang membungkus vault key untuk membuka **Vault** saat **Maste
 _Avoid_: Recovery code, recovery key
 
 **Locked** / **Unlocked**:
-**Vault** berstatus *Locked* saat kuncinya tidak ada di memori sehingga data tidak bisa dibaca; *Unlocked* saat **Master Password** atau **Backup Code** sudah membuka kunci tersebut. **Locked** memutus semua sesi, tunnel, dan transfer.
+**Vault** berstatus *Locked* saat data Vault terkunci sehingga tidak bisa dibaca; *Unlocked* saat **Master Password** atau **Backup Code** sudah membuka kunci tersebut. **Locked** menutup sesi terminal dan koneksi yang belum selesai; **File Transfer** dan **Tunnel** yang sudah aktif tetap berjalan di background dengan handle SSH dan secret task-nya tetap di memori sampai **Unlocked** atau aplikasi keluar.
 _Avoid_: Logged out, closed, open
 
 **Host**:

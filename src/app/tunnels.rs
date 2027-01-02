@@ -154,6 +154,7 @@ impl App {
             RunningTunnel {
                 abort,
                 message: "starting...".into(),
+                active: false,
             },
         );
         main.set_status(format!("starting tunnel '{}'", tunnel.name));

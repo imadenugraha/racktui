@@ -43,22 +43,23 @@ impl App {
                 }
             }
             AppEvent::TerminalStatus { tab_id, message } => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.status = message.clone();
-                    }
+                if let Mode::Main(main) = &mut self.mode
+                    && let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id)
+                {
+                    tab.status = message.clone();
                     if message.is_empty() {
                         main.set_status("terminal connected");
                     }
                 }
             }
             AppEvent::TerminalError { tab_id, message } => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.error = Some(message.clone());
-                        tab.closed = true;
-                        tab.cmd_tx = None;
-                    }
+                if let Mode::Main(main) = &mut self.mode
+                    && let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id)
+                {
+                    tab.error = Some(message.clone());
+                    tab.closed = true;
+                    tab.cmd_tx = None;
+                    tab.abort = None;
                     main.set_error(format!("connection error: {message}"));
                 }
             }
@@ -83,6 +84,7 @@ impl App {
                     if let Some(tab) = main.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.closed = true;
                         tab.cmd_tx = None;
+                        tab.abort = None;
                         if tab.status.is_empty() {
                             tab.status = "session closed".into();
                         }
@@ -98,17 +100,29 @@ impl App {
                 running,
                 message,
             } => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if running {
-                        if let Some(r) = main.running_tunnels.get_mut(&id) {
-                            r.message = message.clone();
+                if matches!(self.mode, Mode::Main(_)) {
+                    if let Mode::Main(main) = &mut self.mode {
+                        if running {
+                            if let Some(r) = main.running_tunnels.get_mut(&id) {
+                                r.message = message.clone();
+                                r.active = true;
+                                main.set_status(format!("tunnel running: {message}"));
+                            }
+                        } else if main.running_tunnels.remove(&id).is_some() {
+                            main.tunnel_notes.insert(id, message.clone());
+                            main.set_error(format!("tunnel error: {message}"));
                         }
-                        main.set_status(format!("tunnel running: {message}"));
-                    } else {
-                        main.running_tunnels.remove(&id);
-                        main.tunnel_notes.insert(id, message.clone());
-                        main.set_error(format!("tunnel error: {message}"));
                     }
+                } else if running {
+                    if let Some(r) = self.detached.tunnels.get_mut(&id) {
+                        r.message = message;
+                        r.active = true;
+                    }
+                } else if self.detached.tunnels.remove(&id).is_some() {
+                    self.detached.tunnel_notes.insert(id, message.clone());
+                    self.detached
+                        .messages
+                        .push_back((true, format!("tunnel error: {message}")));
                 }
             }
             AppEvent::SftpConnected {
@@ -131,6 +145,7 @@ impl App {
                     return;
                 }
                 main.transfer.connecting = false;
+                main.transfer.connect_abort = None;
                 match result {
                     Ok(handle) => {
                         main.transfer.handle = Some(handle.clone());
@@ -223,6 +238,12 @@ impl App {
                         active.bytes = bytes;
                         active.total = total;
                     }
+                } else if let Some(transfer) = self.detached.transfer.as_mut()
+                    && session_id == transfer.session_id
+                    && let Some(active) = &mut transfer.active
+                {
+                    active.bytes = bytes;
+                    active.total = total;
                 }
             }
             AppEvent::TransferDone {
@@ -244,6 +265,19 @@ impl App {
                         }
                     } else {
                         main.set_error(format!("transfer failed: {message}"));
+                    }
+                } else if let Some(transfer) = self.detached.transfer.as_mut()
+                    && session_id == transfer.session_id
+                    && (transfer.handle.is_some() || transfer.active.is_some())
+                {
+                    transfer.active = None;
+                    if ok {
+                        transfer.reload_local();
+                        self.detached.messages.push_back((false, message));
+                    } else {
+                        self.detached
+                            .messages
+                            .push_back((true, format!("transfer failed: {message}")));
                     }
                 }
             }
@@ -339,10 +373,9 @@ impl App {
                         .pending_paste
                         .iter()
                         .position(|(pending, _)| pending == &token)
+                        && let Some((_, target)) = self.pending_paste.remove(pos)
                     {
-                        if let Some((_, target)) = self.pending_paste.remove(pos) {
-                            self.apply_paste(target, result);
-                        }
+                        self.apply_paste(target, result);
                     }
                 }
                 ClipboardEvent::Cleared => {
@@ -363,18 +396,18 @@ impl App {
             self.set_codes_feedback("clipboard cleared".into(), false);
         }
         self.handle_clipboard_events();
-        if let Mode::Main(main) = &mut self.mode {
-            if matches!(main.overlay, Overlay::None) && !main.pending_prompts.is_empty() {
-                if let Some(next) = main.pending_prompts.pop_front() {
-                    main.overlay = Overlay::HostKey(next);
-                }
-            }
+        if let Mode::Main(main) = &mut self.mode
+            && matches!(main.overlay, Overlay::None)
+            && !main.pending_prompts.is_empty()
+            && let Some(next) = main.pending_prompts.pop_front()
+        {
+            main.overlay = Overlay::HostKey(next);
         }
         let lock_now = if let Mode::Main(main) = &mut self.mode {
-            if let Some((_, until)) = &main.reveal {
-                if Instant::now() >= *until {
-                    main.reveal = None;
-                }
+            if let Some((_, until)) = &main.reveal
+                && Instant::now() >= *until
+            {
+                main.reveal = None;
             }
             self.config.auto_lock_secs > 0
                 && main.last_activity.elapsed() >= Duration::from_secs(self.config.auto_lock_secs)

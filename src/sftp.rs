@@ -8,6 +8,7 @@ use russh::client::Handle;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::task::AbortHandle;
 
 use crate::model::{Host, KnownHost, SshKeyRecord};
 use crate::ssh::{self, SshHandler};
@@ -42,9 +43,9 @@ pub fn spawn_connect(
     key: Option<SshKeyRecord>,
     known: Vec<KnownHost>,
     tx: EventTx,
-) {
+) -> AbortHandle {
     let host_id = host.id.clone();
-    tokio::spawn(async move {
+    let join = tokio::spawn(async move {
         if let Some(old) = old_handle {
             let _ = old
                 .disconnect(Disconnect::ByApplication, "sftp disconnected", "en")
@@ -60,6 +61,7 @@ pub fn spawn_connect(
             result,
         });
     });
+    join.abort_handle()
 }
 
 pub fn list_local(path: &Path) -> Result<Vec<FileEntry>> {

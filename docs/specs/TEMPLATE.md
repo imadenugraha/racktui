@@ -1,16 +1,14 @@
 # <Capability>
 
-## Purpose
-One or two sentences describing the user-visible capability.
+## Problem
+One or two sentences describing what is missing or broken and why it matters.
 
-## Requirements
-- **ID-N**: Requirement statement.
+## Constraints
+- Boundaries the solution must respect (seams, security, compatibility).
 
-## Scenarios
-### ID-N: short title
-- **Given** ...
-- **When** ...
-- **Then** ...
+## Acceptance Criteria
+- **ID-1**: Observable, verifiable requirement.
+- **ID-2**: Observable, verifiable requirement.
 
 ## Test Mapping
-- `test_name` (`tests/<file>.rs`) — covers ID-N.
+- `test_name` (`tests/specs/<file>.rs`) — ID-1, ID-2.

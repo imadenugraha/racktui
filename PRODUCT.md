@@ -34,7 +34,7 @@ One local encrypted Vault plus the full server workflow in one terminal UI. Unli
 - Each Vault has 10 single-use Backup Codes; using one forces a new Master Password and regenerates all codes.
 - Vault data covers Hosts (folder, tags, password/SSH key auth), Keys (generate/import), Tunnels (local, remote, dynamic/SOCKS5), and Known Hosts.
 - Export contains Vault data without Backup Codes and uses a separate passphrase; Import replaces the Vault after confirmation with an automatic backup.
-- Locking clears Vault keys from memory and disconnects sessions, tunnels, and transfers.
+- Locking clears the Vault key and Clipboard, closes SSH terminal sessions and pending connects, and rejects pending Host Key prompts. Active File Transfers and running Tunnels intentionally keep running in the background with their task SSH handles/secrets in memory; their results are held until the next unlock, and exiting the application stops them.
 - Clipboard copy uses optional native/OSC 52 backends, auto-clears after 2 minutes, and clears immediately on lock or exit; clipboard payloads are never logged or shown in status.
 - Terminal view supports linear mouse-drag Terminal Selection with automatic clipboard copy on release, plus bracketed paste forwarding when the remote terminal enables that mode.
 - Master Password and Backup Code fields accept keyboard input, clipboard paste, and strong-password generation on new-password screens.

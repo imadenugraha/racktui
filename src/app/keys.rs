@@ -44,7 +44,7 @@ impl App {
                             "Delete key '{}'? Hosts using it will lose their key.",
                             k.name
                         ),
-                        action: ConfirmAction::DeleteKey(k.id),
+                        action: ConfirmAction::DeleteKey(k.id.clone()),
                     });
                 } else {
                     main.set_error("no key selected");
@@ -52,7 +52,7 @@ impl App {
             }
             KeyCode::Char('r') | KeyCode::Enter => {
                 if let Some(k) = main.selected_key().cloned() {
-                    let target = RevealTarget::KeyPrivate(k.id);
+                    let target = RevealTarget::KeyPrivate(k.id.clone());
                     if main.reveal.as_ref().map(|(t, _)| t) == Some(&target) {
                         main.reveal = None;
                     } else {

@@ -117,6 +117,18 @@ fn parse_rejects_bad_magic_or_version() {
 }
 
 #[test]
+fn parse_rejects_duplicate_or_out_of_range_backup_wrap_ids() {
+    let data = sample_data();
+    let (mut env, _key, _codes) = create_vault(&data, "correct horse battery").unwrap();
+    env.backup_wraps[1].id = env.backup_wraps[0].id;
+    assert!(Envelope::parse(&env.to_bytes().unwrap()).is_err());
+
+    let (mut env, _key, _codes) = create_vault(&data, "correct horse battery").unwrap();
+    env.backup_wraps[0].id = BACKUP_CODE_COUNT as u32;
+    assert!(Envelope::parse(&env.to_bytes().unwrap()).is_err());
+}
+
+#[test]
 fn with_data_preserves_unlock_paths() {
     let data = sample_data();
     let (env, key, codes) = create_vault(&data, "correct horse battery").unwrap();

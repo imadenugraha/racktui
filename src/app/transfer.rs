@@ -22,7 +22,6 @@ impl App {
         match key.code {
             KeyCode::Tab => {
                 main.transfer.focus_local = !main.transfer.focus_local;
-                return;
             }
             KeyCode::Char('c') => {
                 if main.data.hosts.is_empty() {
@@ -39,7 +38,6 @@ impl App {
                     );
                     main.overlay = Overlay::Form(form);
                 }
-                return;
             }
             KeyCode::Up | KeyCode::Down => {
                 let delta: i32 = if key.code == KeyCode::Up { -1 } else { 1 };
@@ -56,7 +54,6 @@ impl App {
                             (main.transfer.remote_sel as i32 + delta).clamp(0, len - 1) as usize;
                     }
                 }
-                return;
             }
             KeyCode::Left | KeyCode::Backspace => {
                 if main.transfer.focus_local {
@@ -79,19 +76,15 @@ impl App {
                         self.tx.clone(),
                     );
                 }
-                return;
             }
             KeyCode::Enter | KeyCode::Right => {
                 self.transfer_activate_selected();
-                return;
             }
             KeyCode::Char('u') => {
                 self.transfer_upload_selected();
-                return;
             }
             KeyCode::Char('d') => {
                 self.transfer_download_selected();
-                return;
             }
             KeyCode::Char('m') => {
                 if main.transfer.handle.is_some() {
@@ -103,15 +96,12 @@ impl App {
                 } else {
                     main.set_error("not connected to a host");
                 }
-                return;
             }
             KeyCode::Char('r') => {
                 self.transfer_rename_selected();
-                return;
             }
             KeyCode::Char('x') => {
                 self.transfer_delete_selected();
-                return;
             }
             _ => {}
         }

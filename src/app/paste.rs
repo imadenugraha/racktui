@@ -1,4 +1,5 @@
 use anyhow::Result;
+use zeroize::Zeroizing;
 
 use crate::clipboard::ClipboardReadError;
 use crate::crypto::generate_master_password;
@@ -110,6 +111,7 @@ impl App {
     ) {
         match result {
             Ok(raw) => {
+                let raw = Zeroizing::new(raw);
                 let text = raw.trim_end_matches(['\r', '\n']);
                 match target {
                     PasteTarget::LockSecret => {
@@ -221,9 +223,13 @@ impl App {
             }
             SecretAction::Copy => {
                 let text = match &self.mode {
-                    Mode::Lock(lock) => lock.secret().map(|secret| secret.text.clone()),
+                    Mode::Lock(lock) => lock
+                        .secret()
+                        .map(|secret| Zeroizing::new(secret.text.clone())),
                     Mode::Main(main) => match &main.overlay {
-                        Overlay::ChangePassword(flow) => Some(flow.secret.text.clone()),
+                        Overlay::ChangePassword(flow) => {
+                            Some(Zeroizing::new(flow.secret.text.clone()))
+                        }
                         _ => None,
                     },
                     Mode::ShowCodes(_) => None,

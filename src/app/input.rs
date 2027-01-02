@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use zeroize::Zeroize;
 
 use super::*;
 
@@ -14,7 +15,10 @@ impl App {
                 self.handle_key(key);
             }
             crossterm::event::Event::Mouse(mouse) => self.handle_mouse(mouse),
-            crossterm::event::Event::Paste(text) => self.handle_paste(&text),
+            crossterm::event::Event::Paste(mut text) => {
+                self.handle_paste(&text);
+                text.zeroize();
+            }
             _ => {}
         }
     }
@@ -37,7 +41,6 @@ impl App {
         match &self.mode {
             Mode::Lock(_) => {
                 self.handle_lock_key(key);
-                return;
             }
             Mode::ShowCodes(_) => self.handle_show_codes_key(key),
             Mode::Main(_) => self.handle_main_key(key),
@@ -112,11 +115,9 @@ impl App {
                     main.filter.pop();
                     main.host_sel = 0;
                 }
-                KeyCode::Char(c) => {
-                    if !key.modifiers.contains(KeyModifiers::CONTROL) {
-                        main.filter.push(c);
-                        main.host_sel = 0;
-                    }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    main.filter.push(c);
+                    main.host_sel = 0;
                 }
                 _ => {}
             }
@@ -233,36 +234,29 @@ impl App {
                         KeyCode::Esc => {
                             self.pending_paste.clear();
                             main.overlay = Overlay::None;
-                            return;
                         }
                         KeyCode::Enter => {
                             self.submit_current_form();
-                            return;
                         }
                         KeyCode::Tab | KeyCode::Down => {
                             form.move_focus(1);
-                            return;
                         }
                         KeyCode::BackTab | KeyCode::Up => {
                             form.move_focus(-1);
-                            return;
                         }
                         KeyCode::Left => {
                             form.cycle(-1);
-                            return;
                         }
                         KeyCode::Right => {
                             form.cycle(1);
-                            return;
                         }
                         KeyCode::Backspace => {
-                            if let Some(f) = form.fields.get_mut(form.focus) {
-                                if matches!(f.kind, FieldKind::Text | FieldKind::Masked) {
-                                    f.value.pop();
-                                    form.error = None;
-                                }
+                            if let Some(f) = form.fields.get_mut(form.focus)
+                                && matches!(f.kind, FieldKind::Text | FieldKind::Masked)
+                            {
+                                f.value.pop();
+                                form.error = None;
                             }
-                            return;
                         }
                         KeyCode::Char(c) => {
                             if ctrl {
@@ -279,7 +273,6 @@ impl App {
                                     }
                                 }
                             }
-                            return;
                         }
                         _ => {}
                     }
@@ -348,18 +341,15 @@ impl App {
             ClickAction::SecretPaste => self.handle_secret_action(SecretAction::Paste),
             ClickAction::SecretCopy => self.handle_secret_action(SecretAction::Copy),
             ClickAction::FormField(i) => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if let Overlay::Form(f) = &mut main.overlay {
-                        if f.focus == i
-                            && matches!(
-                                f.fields.get(i).map(|x| &x.kind),
-                                Some(FieldKind::Choice(_))
-                            )
-                        {
-                            f.cycle(1);
-                        } else {
-                            f.focus = i;
-                        }
+                if let Mode::Main(main) = &mut self.mode
+                    && let Overlay::Form(f) = &mut main.overlay
+                {
+                    if f.focus == i
+                        && matches!(f.fields.get(i).map(|x| &x.kind), Some(FieldKind::Choice(_)))
+                    {
+                        f.cycle(1);
+                    } else {
+                        f.focus = i;
                     }
                 }
             }
@@ -388,12 +378,11 @@ impl App {
                 }
             }
             ClickAction::CodesSelect(i) => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if let Overlay::ShowCodes(overlay) = &mut main.overlay {
-                        if i < overlay.codes.len() {
-                            overlay.selected = i;
-                        }
-                    }
+                if let Mode::Main(main) = &mut self.mode
+                    && let Overlay::ShowCodes(overlay) = &mut main.overlay
+                    && i < overlay.codes.len()
+                {
+                    overlay.selected = i;
                 }
             }
             ClickAction::CodesCopySelected => self.copy_backup_codes(false),
@@ -406,11 +395,11 @@ impl App {
                 }
             }
             ClickAction::HelpClose | ClickAction::ModalCancel => {
-                if let Mode::Main(main) = &mut self.mode {
-                    if matches!(main.overlay, Overlay::ChangePassword(_) | Overlay::Help) {
-                        self.pending_paste.clear();
-                        main.overlay = Overlay::None;
-                    }
+                if let Mode::Main(main) = &mut self.mode
+                    && matches!(main.overlay, Overlay::ChangePassword(_) | Overlay::Help)
+                {
+                    self.pending_paste.clear();
+                    main.overlay = Overlay::None;
                 }
             }
             _ => {}
@@ -492,10 +481,10 @@ impl App {
                 });
             }
             ClickAction::CodesSelect(i) => {
-                if let Mode::ShowCodes(ui) = &mut self.mode {
-                    if i < ui.codes.len() {
-                        ui.selected = i;
-                    }
+                if let Mode::ShowCodes(ui) = &mut self.mode
+                    && i < ui.codes.len()
+                {
+                    ui.selected = i;
                 }
             }
             ClickAction::CodesCopySelected => self.copy_backup_codes(false),

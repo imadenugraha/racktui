@@ -85,12 +85,12 @@ make deb-check            # verifikasi artefak .deb tanpa Docker
 make deb-check-container  # uji install/CLI/PTY/purge di debian:bookworm + debian:trixie
 ```
 
-Artefak ditulis ke `target/debian/racktui_<version>_<arch>.deb` (native `amd64` atau `arm64`); `<version>` adalah versi Debian termasuk revisi, contoh `racktui_0.2.0-1_amd64.deb`. `make deb` dan `make deb-container` menjalankan `scripts/verify_deb.py` otomatis dan gagal bila paket rusak; target `deb-check`/`deb-check-container` tetap tersedia untuk memeriksa artefak yang sudah ada. `make deb` membutuhkan `cargo-deb` 3.8.0 dan Python 3.11+ di host serta menolak versi lain; `make deb-container` membutuhkan Docker/Podman, Python 3.11+, dan jaringan, lalu menginstal `cargo-deb` 3.8.0 yang di-pin di dalam container. `make deb-check-container` membutuhkan `dpkg-deb` di host (untuk pemeriksaan artefak), Python 3.11+, serta Docker/Podman dan jaringan; script container menjalankan `cargo test --locked --all-targets` di Debian 12 (`rust:1.89.0-bookworm`) lebih dulu, lalu memeriksa metadata/isi paket terhadap nilai yang dibaca dari `Cargo.toml` dan menguji install/CLI/PTY/remove/purge di `debian:bookworm` dan `debian:trixie`. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
+Artefak ditulis ke `target/debian/racktui_<version>_<arch>.deb` (native `amd64` atau `arm64`); `<version>` adalah versi Debian termasuk revisi, contoh `racktui_1.0.0-1_amd64.deb`. `make deb` dan `make deb-container` menjalankan `scripts/verify_deb.py` otomatis dan gagal bila paket rusak; target `deb-check`/`deb-check-container` tetap tersedia untuk memeriksa artefak yang sudah ada. `make deb` membutuhkan `cargo-deb` 3.8.0 dan Python 3.11+ di host serta menolak versi lain; `make deb-container` membutuhkan Docker/Podman, Python 3.11+, dan jaringan, lalu menginstal `cargo-deb` 3.8.0 yang di-pin di dalam container. `make deb-check-container` membutuhkan `dpkg-deb` di host (untuk pemeriksaan artefak), Python 3.11+, serta Docker/Podman dan jaringan; script container menjalankan `cargo test --locked --all-targets` di Debian 12 (`rust:1.89.0-bookworm`) lebih dulu, lalu memeriksa metadata/isi paket terhadap nilai yang dibaca dari `Cargo.toml` dan menguji install/CLI/PTY/remove/purge di `debian:bookworm` dan `debian:trixie`. Jika memakai Podman, jalankan `make CONTAINER=podman deb-container` atau `make CONTAINER=podman deb-check-container`; script container juga mendeteksi Docker/Podman otomatis dan gagal dengan pesan jelas bila keduanya tidak tersedia.
 
 Install di Debian; `apt install` menyelesaikan dependency runtime (`libc6`, `libgcc-s1`):
 
 ```sh
-sudo apt install ./target/debian/racktui_0.2.0-1_amd64.deb
+sudo apt install ./target/debian/racktui_1.0.0-1_amd64.deb
 racktui --version
 racktui --help
 man racktui
@@ -102,7 +102,20 @@ Paket hanya memasang `/usr/bin/racktui`, `/usr/share/man/man1/racktui.1.gz`, dan
 
 ### GitHub Releases
 
-Push tag yang cocok dengan versi `Cargo.toml` (contoh `v0.2.0` untuk versi `0.2.0`) untuk memicu workflow Release. Workflow membangun binary release, membungkusnya menjadi `racktui-v0.2.0-<target>.tar.gz` yang berisi binary `racktui`, mengunggahnya sebagai artifact workflow, lalu melampirkannya ke GitHub Release. Tag yang tidak cocok dengan versi package akan gagal sebelum build. Release juga bisa dijalankan manual lewat `workflow_dispatch` dengan input tag yang sudah ada. Workflow hanya memakai `contents: write` di job publish, action di-pin full SHA, dan tidak memakai `pull_request_target` atau secret repositori.
+Push tag yang cocok dengan versi `Cargo.toml` (contoh `v1.0.0` untuk versi `1.0.0`) untuk memicu workflow Release. Workflow membangun binary release, membungkusnya menjadi `racktui-v1.0.0-<target>.tar.gz` yang berisi binary `racktui`, mengunggahnya sebagai artifact workflow, lalu melampirkannya ke GitHub Release. Tag yang tidak cocok dengan versi package akan gagal sebelum build. Release juga bisa dijalankan manual lewat `workflow_dispatch` dengan input tag yang sudah ada. Workflow hanya memakai `contents: write` di job publish, action di-pin full SHA, dan tidak memakai `pull_request_target` atau secret repositori.
+
+### CI dan Dependency Security
+
+Workflow `.github/workflows/ci.yml` menjalankan `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, dan `cargo test --locked --all-targets` pada Rust 1.89.0 untuk setiap pull request, push ke `master`, dan `workflow_dispatch`.
+
+Workflow `.github/workflows/security-advisory.yml` menjalankan `cargo-deny` 0.22.3 (`advisories`, `bans`, `sources`; lisensi belum dicek) terhadap `Cargo.lock` sesuai kebijakan `deny.toml` pada pull request, push ke `master`, jadwal harian, dan `workflow_dispatch`. Reproduksi lokal:
+
+```sh
+cargo install cargo-deny --version 0.22.3 --locked --force
+cargo deny check advisories bans sources
+```
+
+Detail kebijakan dan workflow ada di `docs/security-advisory.md`.
 
 ### CLI
 
@@ -182,7 +195,7 @@ make fmt-check
 make clippy
 ```
 
-Test integrasi ada di `tests/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`, `clipboard`, `app`, `forms`, `ui_events`).
+Test integrasi ada di `tests/specs/*_spec.rs` dan menguji public seam (`racktui::crypto`, `storage`, `domain`, `ssh`, `sftp`, `tunnel`, `clipboard`, `app`, `forms`, `ui_events`).
 
 Dokumentasi proyek:
 
@@ -195,8 +208,9 @@ Dokumentasi proyek:
 ## Keamanan
 
 - Master Password tidak disimpan dan tidak dapat dipulihkan; Backup Code adalah satu-satunya jalur pemulihan.
-- Vault ditulis atomik dengan permission `0600`; core dump dinonaktifkan.
-- Saat Vault terkunci, semua sesi, tunnel, dan transfer diputus.
+- Saat Vault terkunci, kunci Vault dihapus dari memori, sesi terminal SSH dan koneksi yang belum selesai diputus, prompt Host Key ditolak, dan clipboard dibersihkan. **File Transfer** dan **Tunnel** yang sudah aktif tetap berjalan di background sampai unlock berikutnya atau aplikasi keluar; layar lock menampilkan indikator `background active` dan hasilnya ditahan sampai unlock. Ini adalah risiko residual yang diterima (handle SSH dan secret task tersebut tetap di memori saat terkunci).
+- Vault key di-`mlock` dengan gagal tertutup bila `mlock` gagal; salinan secret milik aplikasi di-zeroize saat drop. Known Host diverifikasi per `address:port:key_type`.
+- Vault ditulis ke temp unik `0600`, di-fsync, di-rename atomik, lalu direktori di-fsync; file Vault yang rusak/versi tak didukung gagal jelas dan tidak pernah ditimpa.
 - Copy ke clipboard mencoba semua backend yang tersedia: Wayland (`wl-copy`), X11 (`xclip`/`xsel`), dan fallback OSC 52. Operasi copy/clear berjalan di background sehingga backend yang lambat/menggantung tidak membekukan input keyboard; timer 2 menit dimulai saat copy diminta, dan clipboard dibersihkan otomatis 2 menit setelah copy terakhir atau segera saat Vault lock/aplikasi keluar. Timer berjalan selama aplikasi terbuka dan pembersihan menimpa isi clipboard aktif (trade-off yang disengaja). **Terminal Selection** mengikuti lifecycle yang sama; paste ke terminal dibungkus bracketed paste (`ESC[200~`/`ESC[201~`) bila shell remote mengaktifkannya agar teks multi-baris tidak langsung dieksekusi.
 - File Export tidak membawa Backup Code dan dienkripsi dengan passphrase terpisah.
 

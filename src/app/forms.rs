@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, bail};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{MIN_PASSWORD_LEN, create_export};
 use crate::domain::{parse_port, parse_tags, trust_known_host, validate_tunnel};
@@ -387,7 +388,9 @@ impl App {
                 main.transfer.connecting = true;
                 let session_id = main.transfer.session_id;
                 main.set_status(format!("connecting sftp to {}...", host.label));
-                sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
+                let abort =
+                    sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
+                main.transfer.connect_abort = Some(abort);
                 Ok(())
             }
             FormPurpose::ExportPath => {
@@ -414,11 +417,11 @@ impl App {
                 Ok(())
             }
             FormPurpose::ExportPassphrase(path) => {
-                let pass = form.value(0).to_string();
+                let pass = Zeroizing::new(form.value(0).to_string());
                 if pass.chars().count() < MIN_PASSWORD_LEN {
                     bail!("passphrase must be at least {MIN_PASSWORD_LEN} characters");
                 }
-                if pass != form.value(1) {
+                if pass.as_str() != form.value(1) {
                     bail!("passphrases do not match");
                 }
                 let Mode::Main(main) = &self.mode else {
@@ -571,10 +574,10 @@ impl App {
         let Mode::Main(main) = &mut self.mode else {
             return;
         };
-        if matches!(main.overlay, Overlay::None) {
-            if let Some(next) = main.pending_prompts.pop_front() {
-                main.overlay = Overlay::HostKey(next);
-            }
+        if matches!(main.overlay, Overlay::None)
+            && let Some(next) = main.pending_prompts.pop_front()
+        {
+            main.overlay = Overlay::HostKey(next);
         }
     }
 
@@ -586,44 +589,47 @@ impl App {
             return;
         };
         let step = flow.step;
-        let input = flow.secret.text.clone();
         let generated = flow.secret.generated;
         match step {
-            PwStep::Current => match main.envelope.unlock_password(&input) {
-                Ok(_) => {
-                    flow.step = PwStep::New;
-                    flow.secret = SecretInput::default();
-                    flow.error = None;
+            PwStep::Current => {
+                let input = Zeroizing::new(flow.secret.take_text());
+                match main.envelope.unlock_password(&input) {
+                    Ok(_) => {
+                        flow.step = PwStep::New;
+                        flow.secret = SecretInput::default();
+                        flow.error = None;
+                    }
+                    Err(_) => {
+                        flow.error = Some("wrong master password".into());
+                        flow.secret = SecretInput::default();
+                    }
                 }
-                Err(_) => {
-                    flow.error = Some("wrong master password".into());
-                    flow.secret = SecretInput::default();
-                }
-            },
+            }
             PwStep::New => {
-                if input.chars().count() < MIN_PASSWORD_LEN {
+                if flow.secret.text.chars().count() < MIN_PASSWORD_LEN {
                     flow.error = Some(format!(
                         "master password must be at least {MIN_PASSWORD_LEN} characters"
                     ));
                     return;
                 }
-                flow.first_new = input;
+                flow.first_new.zeroize();
+                flow.first_new = flow.secret.take_text();
                 flow.step = PwStep::Confirm;
                 flow.secret = confirm_secret(&flow.first_new, generated);
                 flow.error = None;
             }
             PwStep::Confirm => {
-                if input != flow.first_new {
+                let input = Zeroizing::new(flow.secret.take_text());
+                if input.as_str() != flow.first_new {
                     flow.error = Some("passwords do not match".into());
                     flow.secret = SecretInput::default();
                     return;
                 }
-                let new_pw = input;
-                match main.envelope.reencrypt(&main.data, &new_pw) {
+                match main.envelope.reencrypt(&main.data, &input) {
                     Ok((env, key, codes)) => {
                         let write = env
                             .to_bytes()
-                            .and_then(|b| Ok(storage::write_private(&self.paths.vault(), &b)?));
+                            .and_then(|b| storage::write_private(&self.paths.vault(), &b));
                         match write {
                             Ok(()) => {
                                 main.envelope = env;

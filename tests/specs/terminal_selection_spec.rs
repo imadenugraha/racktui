@@ -94,6 +94,7 @@ impl Harness {
                 id,
                 title: format!("tab-{id}"),
                 cmd_tx: Some(tx),
+                abort: None,
                 parser,
                 status: String::new(),
                 error: None,

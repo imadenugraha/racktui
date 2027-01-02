@@ -6,6 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use zeroize::Zeroizing;
 
 pub const AUTO_CLEAR_AFTER: Duration = Duration::from_secs(120);
 const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_millis(500);
@@ -67,7 +68,7 @@ fn run_bounded_process(
     args: &[&str],
     input: Option<&[u8]>,
     capture_stdout: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -86,11 +87,11 @@ fn run_bounded_process(
         .spawn()
         .map_err(|e| format!("failed to start {program}: {e}"))?;
     if let Some(data) = input {
-        let data = data.to_vec();
+        let data = Zeroizing::new(data.to_vec());
         let mut stdin = child.stdin.take();
         std::thread::spawn(move || {
             if let Some(mut stdin) = stdin.take() {
-                let _ = stdin.write_all(&data);
+                let _ = stdin.write_all(data.as_slice());
             }
         });
     }
@@ -99,9 +100,9 @@ fn run_bounded_process(
             .stdout
             .take()
             .ok_or_else(|| format!("{program} stdout unavailable"))?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<Zeroizing<Vec<u8>>>();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
+            let mut buf = Zeroizing::new(Vec::new());
             let _ = stdout.read_to_end(&mut buf);
             let _ = tx.send(buf);
         });
@@ -119,7 +120,7 @@ fn run_bounded_process(
                         rx.recv_timeout(remaining)
                             .map_err(|_| format!("{program} output timed out"))?
                     }
-                    None => Vec::new(),
+                    None => Zeroizing::new(Vec::new()),
                 };
                 if status.success() {
                     return Ok(buf);
@@ -148,8 +149,8 @@ fn run_command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<(),
 }
 
 fn run_command_capture(program: &str, args: &[&str]) -> Result<String, String> {
-    run_bounded_process(program, args, None, true)
-        .map(|buf| String::from_utf8_lossy(&buf).into_owned())
+    let buf = run_bounded_process(program, args, None, true)?;
+    Ok(String::from_utf8_lossy(buf.as_slice()).into_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,7 +376,7 @@ impl<W: Write + Send> Osc52Backend<W> {
     }
 
     fn write_payload(&self, payload: &str) -> Result<(), String> {
-        let sequence = format!("\x1b]52;c;{payload}\x07");
+        let sequence = Zeroizing::new(format!("\x1b]52;c;{payload}\x07"));
         let mut writer = self
             .writer
             .lock()
@@ -408,7 +409,8 @@ impl<W: Write + Send> ClipboardBackend for Osc52Backend<W> {
     }
 
     fn write(&self, text: &str) -> Result<(), String> {
-        self.write_payload(&B64.encode(text.as_bytes()))
+        let payload = Zeroizing::new(B64.encode(text.as_bytes()));
+        self.write_payload(payload.as_str())
     }
 
     fn clear(&self) -> Result<(), String> {
@@ -500,7 +502,7 @@ fn cleanup_stale_write(shared: &Arc<Shared>, slot_idx: usize, slot: &Arc<Slot>) 
     let mut core = lock_core(shared);
     if core.owners[slot_idx].take().is_some()
         && let Some(active) = core.active_gen
-        && !core.owners.iter().any(|owner| *owner == Some(active))
+        && !core.owners.contains(&Some(active))
     {
         core.active_gen = None;
         core.deadline = None;
@@ -512,7 +514,7 @@ fn spawn_write_worker(
     shared: &Arc<Shared>,
     slot_idx: usize,
     slot: Arc<Slot>,
-    text: String,
+    text: Zeroizing<String>,
     candidate_idx: usize,
     result_tx: mpsc::Sender<(usize, bool)>,
     decision_rx: mpsc::Receiver<bool>,
@@ -520,7 +522,7 @@ fn spawn_write_worker(
     let worker_shared = shared.clone();
     spawn_tracked(shared, move || {
         let read = slot.op_lock.read().unwrap_or_else(|e| e.into_inner());
-        let result = slot.backend.write(&text);
+        let result = slot.backend.write(text.as_str());
         drop(text);
         if result.is_ok() {
             let sent = result_tx.send((candidate_idx, true)).is_ok();
@@ -544,7 +546,7 @@ fn run_copy(
     shared: Arc<Shared>,
     op_gen: u64,
     started_at: Instant,
-    text: String,
+    text: Zeroizing<String>,
     candidates: Vec<usize>,
     previous: Vec<usize>,
 ) {
@@ -725,7 +727,7 @@ impl ClipboardService {
             (op_gen, started_at, candidates, previous)
         };
         let worker_shared = self.shared.clone();
-        let owned_text = text.to_owned();
+        let owned_text = Zeroizing::new(text.to_owned());
         spawn_tracked(&self.shared, move || {
             run_copy(
                 worker_shared,

@@ -1,8 +1,9 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
@@ -96,20 +97,57 @@ impl Paths {
     }
 }
 
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+fn create_temp(parent: &Path, name: &std::ffi::OsStr) -> Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let base = name.to_string_lossy();
+    for _ in 0..16 {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp-{}-{nanos}-{seq}", std::process::id()));
+        match OpenOptions::new()
             .write(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)
-            .with_context(|| format!("open {}", tmp.display()))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("create temp in {}", parent.display()));
+            }
+        }
     }
-    fs::rename(&tmp, path).with_context(|| format!("rename into {}", path.display()))?;
+    Err(anyhow!(
+        "could not create unique temp file in {}",
+        parent.display()
+    ))
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("invalid path {}", path.display()))?;
+    let (tmp, mut file) = create_temp(parent, name)?;
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", tmp.display()));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("rename into {}", path.display()));
+    }
+    let dir = File::open(parent).with_context(|| format!("open directory {}", parent.display()))?;
+    dir.sync_all()
+        .with_context(|| format!("sync directory {}", parent.display()))?;
     Ok(())
 }
 

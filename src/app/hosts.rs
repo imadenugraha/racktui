@@ -2,6 +2,7 @@ use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
+use zeroize::Zeroizing;
 
 use crate::model::*;
 use crate::sftp;
@@ -61,7 +62,6 @@ impl App {
         match key.code {
             KeyCode::Tab => {
                 main.folder_focus = !main.folder_focus;
-                return;
             }
             KeyCode::Up => {
                 if main.folder_focus {
@@ -76,7 +76,6 @@ impl App {
                 } else {
                     main.host_sel = main.host_sel.saturating_sub(1);
                 }
-                return;
             }
             KeyCode::Down => {
                 if main.folder_focus {
@@ -91,7 +90,6 @@ impl App {
                 } else if main.host_sel + 1 < main.visible_host_indices().len() {
                     main.host_sel += 1;
                 }
-                return;
             }
             KeyCode::Enter | KeyCode::Right => {
                 if main.folder_focus {
@@ -99,16 +97,13 @@ impl App {
                 } else {
                     self.connect_host_terminal();
                 }
-                return;
             }
             KeyCode::Left => {
                 main.folder_focus = true;
-                return;
             }
             KeyCode::Char('n') => {
                 let form = Self::host_form(main, None);
                 main.overlay = Overlay::Form(form);
-                return;
             }
             KeyCode::Char('e') => {
                 if let Some(host) = main.selected_host().cloned() {
@@ -117,34 +112,31 @@ impl App {
                 } else {
                     main.set_error("no host selected");
                 }
-                return;
             }
             KeyCode::Char('d') => {
                 if let Some(host) = main.selected_host().cloned() {
                     main.overlay = Overlay::Confirm(ConfirmModal {
                         title: "Delete host".into(),
                         message: format!("Delete host '{}'? This cannot be undone.", host.label),
-                        action: ConfirmAction::DeleteHost(host.id),
+                        action: ConfirmAction::DeleteHost(host.id.clone()),
                     });
                 } else {
                     main.set_error("no host selected");
                 }
-                return;
             }
             KeyCode::Char('s') => {
                 self.connect_host_sftp();
-                return;
             }
             KeyCode::Char('r') => {
                 if main.folder_focus {
-                    if let Some(fid) = main.selected_folder.clone() {
-                        if let Some(f) = main.data.folders.iter().find(|f| f.id == fid) {
-                            main.overlay = Overlay::Form(FormState::new(
-                                "Rename folder",
-                                FormPurpose::RenameFolder(fid),
-                                vec![FormField::text("name", f.name.clone())],
-                            ));
-                        }
+                    if let Some(fid) = main.selected_folder.clone()
+                        && let Some(f) = main.data.folders.iter().find(|f| f.id == fid)
+                    {
+                        main.overlay = Overlay::Form(FormState::new(
+                            "Rename folder",
+                            FormPurpose::RenameFolder(fid),
+                            vec![FormField::text("name", f.name.clone())],
+                        ));
                     }
                 } else if let Some(host) = main.selected_host().cloned() {
                     if host.password.as_deref().unwrap_or("").is_empty() {
@@ -158,7 +150,6 @@ impl App {
                         }
                     }
                 }
-                return;
             }
             KeyCode::Char('f') => {
                 main.overlay = Overlay::Form(FormState::new(
@@ -166,7 +157,6 @@ impl App {
                     FormPurpose::NewFolder(main.selected_folder.clone()),
                     vec![FormField::text("name", "")],
                 ));
-                return;
             }
             KeyCode::Char('x') => {
                 if main.folder_focus {
@@ -181,15 +171,18 @@ impl App {
                         main.set_error("cannot delete All Hosts");
                     }
                 }
-                return;
             }
             KeyCode::Char('/') => {
                 main.filter_editing = true;
-                return;
             }
             KeyCode::Char('y') => {
-                if let Some(host) = main.selected_host().cloned() {
-                    if let Some(pw) = host.password.filter(|p| !p.is_empty()) {
+                if let Some(mut host) = main.selected_host().cloned() {
+                    if let Some(pw) = host
+                        .password
+                        .take()
+                        .filter(|p| !p.is_empty())
+                        .map(Zeroizing::new)
+                    {
                         let token = self.clipboard.copy(&pw);
                         self.pending_copy = Some(PendingCopy {
                             token,
@@ -202,7 +195,6 @@ impl App {
                         main.set_error("host has no stored password");
                     }
                 }
-                return;
             }
             _ => {}
         }
@@ -232,7 +224,7 @@ impl App {
             2000,
         );
         let title = format!("{} ({}@{})", host.label, host.user, host.address);
-        let cmd_tx = ssh::spawn_terminal(
+        let (cmd_tx, abort) = ssh::spawn_terminal(
             tab_id,
             host,
             key,
@@ -245,6 +237,7 @@ impl App {
             id: tab_id,
             title,
             cmd_tx: Some(cmd_tx),
+            abort: Some(abort),
             parser,
             status: "connecting...".into(),
             error: None,
@@ -280,6 +273,7 @@ impl App {
         main.transfer.connecting = true;
         let session_id = main.transfer.session_id;
         main.set_status(format!("connecting sftp to {}...", host.label));
-        sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
+        let abort = sftp::spawn_connect(session_id, old_handle, host, key, known, self.tx.clone());
+        main.transfer.connect_abort = Some(abort);
     }
 }

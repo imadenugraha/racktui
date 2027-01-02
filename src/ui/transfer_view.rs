@@ -88,7 +88,7 @@ pub(super) fn render_transfer(
         main.transfer.local_sel,
         main.transfer.focus_local,
         p,
-        |i| ClickAction::LocalEntry(i),
+        ClickAction::LocalEntry,
         zones,
         "This directory is empty.",
     );
@@ -140,7 +140,7 @@ pub(super) fn render_transfer(
             main.transfer.remote_sel,
             !main.transfer.focus_local,
             p,
-            |i| ClickAction::RemoteEntry(i),
+            ClickAction::RemoteEntry,
             zones,
             "This directory is empty.",
         );
@@ -189,6 +189,7 @@ pub(super) fn render_transfer(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Rendering helper needs frame, entries, selection, palette, and click zones.
 fn render_entries<F: Fn(usize) -> ClickAction>(
     frame: &mut Frame,
     inner: Rect,

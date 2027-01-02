@@ -71,24 +71,22 @@ async fn sftp_reconnect_disconnects_old_handle_before_connect() {
     );
 
     loop {
-        match recv_event(&mut rx).await {
-            AppEvent::SftpConnected {
-                session_id,
-                host_id: got_host_id,
-                result,
-            } => {
-                assert_eq!(session_id, 2);
-                assert_eq!(got_host_id, host_id);
-                let new = result.expect("new sftp connect failed");
-                assert!(
-                    old.is_closed(),
-                    "old handle must be closed before new SftpConnected"
-                );
-                assert!(!new.is_closed());
-                sftp::spawn_disconnect(new);
-                break;
-            }
-            _ => {}
+        if let AppEvent::SftpConnected {
+            session_id,
+            host_id: got_host_id,
+            result,
+        } = recv_event(&mut rx).await
+        {
+            assert_eq!(session_id, 2);
+            assert_eq!(got_host_id, host_id);
+            let new = result.expect("new sftp connect failed");
+            assert!(
+                old.is_closed(),
+                "old handle must be closed before new SftpConnected"
+            );
+            assert!(!new.is_closed());
+            sftp::spawn_disconnect(new);
+            break;
         }
     }
 }
@@ -159,6 +157,7 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
             host_label,
             address,
             port,
+            key_type,
             fingerprint,
             trusted_fingerprint,
             mismatch,
@@ -168,6 +167,7 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
             assert_eq!(host_label, "fake-host");
             assert_eq!(address, "127.0.0.1");
             assert_eq!(port, server.port);
+            assert_eq!(key_type, server.known_host().key_type);
             assert_eq!(fingerprint, server.fingerprint);
             assert_eq!(trusted_fingerprint, None);
             assert!(!mismatch);
@@ -238,10 +238,39 @@ async fn unknown_host_key_prompt_accept_reject_and_known_host() {
 }
 
 #[tokio::test]
+async fn known_host_with_other_key_type_prompts_as_unknown() {
+    let server = FakeServer::start().await.unwrap();
+    let mut other_type = server.known_host();
+    other_type.key_type = "ssh-rsa".into();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let host = server.host("secret");
+    let task =
+        tokio::spawn(async move { ssh::connect(&host, None, &[other_type], tx, None).await });
+    match recv_event(&mut rx).await {
+        AppEvent::HostKeyPrompt {
+            key_type,
+            fingerprint,
+            trusted_fingerprint,
+            mismatch,
+            reply,
+            ..
+        } => {
+            assert_eq!(key_type, "ssh-ed25519");
+            assert_eq!(fingerprint, server.fingerprint);
+            assert_eq!(trusted_fingerprint, None);
+            assert!(!mismatch);
+            reply.send(true).unwrap();
+        }
+        _ => panic!("expected HostKeyPrompt"),
+    }
+    assert!(task.await.unwrap().is_ok());
+}
+
+#[tokio::test]
 async fn terminal_pty_echo_and_close() {
     let server = FakeServer::start().await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let cmd_tx = ssh::spawn_terminal(
+    let (cmd_tx, _abort) = ssh::spawn_terminal(
         7,
         server.host("secret"),
         None,
@@ -273,12 +302,9 @@ async fn terminal_pty_echo_and_close() {
 
     cmd_tx.send(TerminalCmd::Close).unwrap();
     loop {
-        match recv_event(&mut rx).await {
-            AppEvent::TerminalClosed { tab_id } => {
-                assert_eq!(tab_id, 7);
-                break;
-            }
-            _ => {}
+        if let AppEvent::TerminalClosed { tab_id } = recv_event(&mut rx).await {
+            assert_eq!(tab_id, 7);
+            break;
         }
     }
 }
@@ -302,21 +328,19 @@ async fn sftp_upload_download_list_rename_delete() {
     // List remote home.
     sftp::spawn_list_remote(1, handle.clone(), ".".into(), tx.clone());
     loop {
-        match recv_event(&mut rx).await {
-            AppEvent::SftpListed {
-                session_id,
-                path,
-                entries,
-                error,
-            } => {
-                assert_eq!(session_id, 1);
-                assert!(error.is_none(), "list error: {error:?}");
-                assert_eq!(path, "/");
-                let entries = entries.unwrap();
-                assert!(entries.iter().any(|e| e.name == "hello.txt" && !e.is_dir));
-                break;
-            }
-            _ => {}
+        if let AppEvent::SftpListed {
+            session_id,
+            path,
+            entries,
+            error,
+        } = recv_event(&mut rx).await
+        {
+            assert_eq!(session_id, 1);
+            assert!(error.is_none(), "list error: {error:?}");
+            assert_eq!(path, "/");
+            let entries = entries.unwrap();
+            assert!(entries.iter().any(|e| e.name == "hello.txt" && !e.is_dir));
+            break;
         }
     }
 
@@ -332,17 +356,15 @@ async fn sftp_upload_download_list_rename_delete() {
         tx.clone(),
     );
     loop {
-        match recv_event(&mut rx).await {
-            AppEvent::TransferDone {
-                session_id,
-                ok,
-                message,
-            } => {
-                assert_eq!(session_id, 1);
-                assert!(ok, "upload failed: {message}");
-                break;
-            }
-            _ => {}
+        if let AppEvent::TransferDone {
+            session_id,
+            ok,
+            message,
+        } = recv_event(&mut rx).await
+        {
+            assert_eq!(session_id, 1);
+            assert!(ok, "upload failed: {message}");
+            break;
         }
     }
     assert_eq!(
@@ -361,17 +383,15 @@ async fn sftp_upload_download_list_rename_delete() {
         tx.clone(),
     );
     loop {
-        match recv_event(&mut rx).await {
-            AppEvent::TransferDone {
-                session_id,
-                ok,
-                message,
-            } => {
-                assert_eq!(session_id, 1);
-                assert!(ok, "download failed: {message}");
-                break;
-            }
-            _ => {}
+        if let AppEvent::TransferDone {
+            session_id,
+            ok,
+            message,
+        } = recv_event(&mut rx).await
+        {
+            assert_eq!(session_id, 1);
+            assert!(ok, "download failed: {message}");
+            break;
         }
     }
     assert_eq!(std::fs::read(&local_download).unwrap(), b"hello remote");

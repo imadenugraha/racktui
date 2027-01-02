@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use racktui::crypto::{Envelope, Wrap};
 use racktui::storage::{InstanceLock, Paths, parse_config_template, write_private};
 
 struct TestPaths {
@@ -91,6 +92,12 @@ fn write_private_sets_0600_and_is_atomic() {
     );
     assert!(!tmp.exists());
 
+    assert_eq!(
+        fs::read_dir(&t.paths.data_dir).unwrap().count(),
+        1,
+        "write_private must not leave temp siblings"
+    );
+
     write_private(&path, b"second").unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"second");
     assert_eq!(
@@ -98,6 +105,113 @@ fn write_private_sets_0600_and_is_atomic() {
         0o600
     );
     assert!(!tmp.exists());
+    assert_eq!(fs::read_dir(&t.paths.data_dir).unwrap().count(), 1);
+}
+
+#[test]
+fn write_private_succeeds_with_leftover_temp_file() {
+    let t = TestPaths::new("leftover");
+    let path = t.paths.data_dir.join("secret.bin");
+    let stale = t.paths.data_dir.join("secret.tmp");
+    fs::write(&stale, b"partial").unwrap();
+
+    write_private(&path, b"complete").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read(&stale).unwrap(), b"partial");
+    let mut names: Vec<_> = fs::read_dir(&t.paths.data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["secret.bin", "secret.tmp"]);
+}
+
+#[test]
+fn write_private_keeps_existing_file_when_temp_creation_fails() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let t = TestPaths::new("readonly");
+    let path = t.paths.data_dir.join("secret.bin");
+    write_private(&path, b"original").unwrap();
+    let dir_perms = fs::metadata(&t.paths.data_dir).unwrap().permissions();
+    fs::set_permissions(&t.paths.data_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = write_private(&path, b"replacement");
+    fs::set_permissions(&t.paths.data_dir, dir_perms).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read_dir(&t.paths.data_dir).unwrap().count(), 1);
+}
+
+#[test]
+fn write_private_removes_temp_when_rename_fails() {
+    let t = TestPaths::new("rename-fail");
+    let target = t.paths.data_dir.join("vault");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("sentinel"), b"keep").unwrap();
+
+    assert!(write_private(&target, b"secret").is_err());
+    assert_eq!(fs::read(target.join("sentinel")).unwrap(), b"keep");
+    let mut names: Vec<_> = fs::read_dir(&t.paths.data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["vault"]);
+}
+
+#[test]
+fn corrupted_vault_bytes_fail_parse_without_overwriting() {
+    let t = TestPaths::new("corrupt");
+    let vault = t.paths.vault();
+    let wrong_version = Envelope {
+        magic: "racktui-vault".into(),
+        version: 2,
+        kind: "vault".into(),
+        salt: String::new(),
+        password_wrap: Wrap {
+            nonce: String::new(),
+            ciphertext: String::new(),
+        },
+        backup_wraps: Vec::new(),
+        data_nonce: String::new(),
+        data_ciphertext: String::new(),
+    };
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (b"garbage bytes".to_vec(), "invalid vault format"),
+        (
+            b"{\"magic\":\"racktui-vault\",\"version\":1".to_vec(),
+            "invalid vault format",
+        ),
+        (
+            serde_json::to_vec(&wrong_version).unwrap(),
+            "unsupported vault version 2",
+        ),
+    ];
+
+    for (bytes, expected) in cases {
+        write_private(&vault, &bytes).unwrap();
+        let before = fs::read(&vault).unwrap();
+        let err = Envelope::parse(&before).unwrap_err();
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?}, got {err:#}"
+        );
+        assert_eq!(fs::read(&vault).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&vault).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]

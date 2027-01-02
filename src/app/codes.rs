@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent};
+use zeroize::Zeroize;
 
 use super::*;
 
@@ -20,7 +21,10 @@ impl App {
                 error: None,
             }),
         );
-        if let Mode::ShowCodes(codes) = mode {
+        if let Mode::ShowCodes(mut codes) = mode {
+            for code in &mut codes.codes {
+                code.zeroize();
+            }
             self.enter_main(codes.next);
         } else {
             self.mode = mode;

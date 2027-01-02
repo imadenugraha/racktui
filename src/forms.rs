@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use zeroize::Zeroize;
+
 #[derive(Debug, Clone, Default)]
 pub struct SecretInput {
     pub text: String,
@@ -27,6 +29,16 @@ impl SecretInput {
     pub fn paste(&mut self, text: &str) {
         self.text.push_str(text);
         self.generated = false;
+    }
+
+    pub fn take_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
+}
+
+impl Drop for SecretInput {
+    fn drop(&mut self) {
+        self.text.zeroize();
     }
 }
 
@@ -57,6 +69,12 @@ pub struct FormField {
     pub label: String,
     pub value: String,
     pub kind: FieldKind,
+}
+
+impl Drop for FormField {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
 }
 
 impl FormField {

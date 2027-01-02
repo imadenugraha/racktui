@@ -21,10 +21,10 @@ pub fn visible_host_indices(
         .iter()
         .enumerate()
         .filter(|(_, h)| {
-            if let Some(folder) = selected_folder {
-                if h.folder_id.as_deref() != Some(folder) {
-                    return false;
-                }
+            if let Some(folder) = selected_folder
+                && h.folder_id.as_deref() != Some(folder)
+            {
+                return false;
             }
             if q.is_empty() {
                 return true;
@@ -67,15 +67,16 @@ pub fn host_key_verdict(
     known: &[KnownHost],
     address: &str,
     port: u16,
+    key_type: &str,
     fingerprint: &str,
 ) -> HostKeyVerdict {
-    let same_host: Vec<&KnownHost> = known
+    let same_key: Vec<&KnownHost> = known
         .iter()
-        .filter(|k| k.address == address && k.port == port)
+        .filter(|k| k.address == address && k.port == port && k.key_type == key_type)
         .collect();
-    if same_host.iter().any(|k| k.fingerprint == fingerprint) {
+    if same_key.iter().any(|k| k.fingerprint == fingerprint) {
         HostKeyVerdict::Trusted
-    } else if !same_host.is_empty() {
+    } else if !same_key.is_empty() {
         HostKeyVerdict::Mismatch
     } else {
         HostKeyVerdict::Unknown
@@ -83,7 +84,9 @@ pub fn host_key_verdict(
 }
 
 pub fn trust_known_host(known: &mut Vec<KnownHost>, new: KnownHost) {
-    known.retain(|k| !(k.address == new.address && k.port == new.port));
+    known.retain(|k| {
+        !(k.address == new.address && k.port == new.port && k.key_type == new.key_type)
+    });
     known.push(new);
 }
 

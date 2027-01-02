@@ -59,14 +59,25 @@ base directory for the Vault and lock file.
 .SH SECURITY
 The Master Password is never stored and cannot be recovered; a single-use
 Backup Code is the only recovery path. The Vault is written atomically with
-mode 0600, and the TUI disables core dumps. Locking the Vault disconnects all
-SSH sessions, Tunnels, and File Transfers. Export files omit Backup Codes and
-use a separate passphrase.
+mode 0600 (unique temp file, fsync, rename, directory fsync), and the TUI
+disables core dumps. The Vault key is mlocked and unlock fails closed if
+mlock fails. Locking the Vault clears the Vault key, closes SSH terminal
+sessions, cancels pending connects, rejects pending Host Key prompts, and
+clears the clipboard. Active File Transfers and running Tunnels are the
+deliberate exception: they keep running in the background with their SSH
+handles and needed secrets in memory until the next unlock or application
+exit, and the lock screen shows a background-active notice. Export files omit
+Backup Codes and use a separate passphrase.
 .PP
 The Debian package ships only the binary, this man page, and copyright
 information. It has no setuid bits, background services, default config,
 Vault, or SSH material. Installing, removing, or purging the package does not
 create, modify, or delete user XDG state.
+.PP
+Repository CI runs formatting, Clippy, and tests on Rust 1.89.0, and a separate
+GitHub Actions workflow runs cargo-deny (advisories, bans, sources) against
+Cargo.lock using the committed deny.toml policy; see
+docs/security-advisory.md in the source repository.
 .SH SHORTCUTS
 Press
 .B ?

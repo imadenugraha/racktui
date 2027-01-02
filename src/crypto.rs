@@ -10,7 +10,7 @@ use chacha20poly1305::{
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::model::VaultData;
 
@@ -44,18 +44,22 @@ pub struct Envelope {
     pub data_ciphertext: String,
 }
 
-/// 32-byte vault key, best-effort mlocked and zeroized on drop.
+/// 32-byte vault key, mlocked and zeroized on drop.
 pub struct VaultKey {
     bytes: Box<[u8; 32]>,
-    locked: bool,
 }
 
 impl VaultKey {
-    fn new(bytes: [u8; 32]) -> Self {
-        let bytes = Box::new(bytes);
+    fn new(mut bytes: [u8; 32]) -> Result<Self> {
+        let mut boxed = Box::new(bytes);
+        bytes.zeroize();
         // SAFETY: pointer is valid for the lifetime of the boxed array.
-        let locked = unsafe { libc::mlock(bytes.as_ptr() as *const libc::c_void, 32) == 0 };
-        Self { bytes, locked }
+        if unsafe { libc::mlock(boxed.as_ptr() as *const libc::c_void, 32) } != 0 {
+            let err = std::io::Error::last_os_error();
+            boxed.zeroize();
+            bail!("failed to lock vault key memory with mlock: {err}");
+        }
+        Ok(Self { bytes: boxed })
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -66,11 +70,9 @@ impl VaultKey {
 impl Drop for VaultKey {
     fn drop(&mut self) {
         self.bytes.zeroize();
-        if self.locked {
-            // SAFETY: pointer was mlocked above and is still valid here.
-            unsafe {
-                libc::munlock(self.bytes.as_ptr() as *const libc::c_void, 32);
-            }
+        // SAFETY: pointer was mlocked in `new` and is still valid here.
+        unsafe {
+            libc::munlock(self.bytes.as_ptr() as *const libc::c_void, 32);
         }
     }
 }
@@ -81,12 +83,12 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-fn derive_kek(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
+fn derive_kek(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let params = Params::new(19_456, 2, 1, Some(32)).map_err(|e| anyhow!(e.to_string()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     argon
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, &mut *key)
         .map_err(|e| anyhow!("kdf: {e}"))?;
     Ok(key)
 }
@@ -133,7 +135,7 @@ fn wrap_dek(dek: &[u8; 32], kek: &[u8; 32], aad: &[u8]) -> Result<Wrap> {
 fn unwrap_dek(wrap: &Wrap, kek: &[u8; 32], aad: &[u8]) -> Result<[u8; 32]> {
     let nonce = B64.decode(&wrap.nonce).context("nonce base64")?;
     let ct = B64.decode(&wrap.ciphertext).context("ciphertext base64")?;
-    let plain = aead_decrypt(kek, &nonce, &ct, aad)?;
+    let plain = Zeroizing::new(aead_decrypt(kek, &nonce, &ct, aad)?);
     plain
         .as_slice()
         .try_into()
@@ -149,10 +151,11 @@ fn backup_aad(id: u32) -> Vec<u8> {
 }
 
 fn backup_derived_key(code: &str) -> Result<[u8; 32]> {
-    let bytes = decode_backup_code(code)?;
+    let mut bytes = decode_backup_code(code)?;
     let mut hasher = Sha256::new();
     hasher.update(b"racktui-backup-code-v1");
-    hasher.update(bytes);
+    hasher.update(&bytes);
+    bytes.zeroize();
     Ok(hasher.finalize().into())
 }
 
@@ -167,37 +170,43 @@ pub fn encode_backup_code(raw: &[u8; 16]) -> String {
         digits[i] = CROCKFORD[(acc & 31) as usize];
         acc >>= 5;
     }
+    acc.zeroize();
     let _ = write!(chars, "{}", String::from_utf8_lossy(&digits));
+    digits.zeroize();
     chars
 }
 
 pub fn format_backup_code(code: &str) -> String {
-    let c = code.replace('-', "").to_uppercase();
-    c.as_bytes()
+    let mut c = code.replace('-', "").to_uppercase();
+    let formatted = c
+        .as_bytes()
         .chunks(4)
         .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
         .collect::<Vec<_>>()
-        .join("-")
+        .join("-");
+    c.zeroize();
+    formatted
 }
 
 fn decode_backup_code(code: &str) -> Result<Vec<u8>> {
-    let clean: Vec<char> = code
-        .chars()
-        .filter(|c| *c != '-' && !c.is_whitespace())
-        .map(|c| {
-            let u = c.to_ascii_uppercase();
-            match u {
-                'O' => '0',
-                'I' | 'L' => '1',
-                c => c,
-            }
-        })
-        .collect();
+    let clean: Zeroizing<Vec<char>> = Zeroizing::new(
+        code.chars()
+            .filter(|c| *c != '-' && !c.is_whitespace())
+            .map(|c| {
+                let u = c.to_ascii_uppercase();
+                match u {
+                    'O' => '0',
+                    'I' | 'L' => '1',
+                    c => c,
+                }
+            })
+            .collect(),
+    );
     if clean.len() != 26 {
         bail!("backup code must have 26 characters");
     }
     let mut acc: u128 = 0;
-    for (i, c) in clean.into_iter().enumerate() {
+    for (i, c) in clean.iter().enumerate() {
         let v = CROCKFORD
             .iter()
             .position(|x| *x == c.to_ascii_uppercase() as u8)
@@ -208,7 +217,9 @@ fn decode_backup_code(code: &str) -> Result<Vec<u8>> {
         }
         acc = (acc << 5) | v;
     }
-    Ok(acc.to_be_bytes().to_vec())
+    let bytes = acc.to_be_bytes().to_vec();
+    acc.zeroize();
+    Ok(bytes)
 }
 
 pub const GENERATED_PASSWORD_LEN: usize = 20;
@@ -250,8 +261,10 @@ pub fn generate_master_password() -> String {
 pub fn generate_backup_codes() -> Vec<String> {
     (0..BACKUP_CODE_COUNT)
         .map(|_| {
-            let raw = random_bytes::<16>();
-            encode_backup_code(&raw)
+            let mut raw = random_bytes::<16>();
+            let code = encode_backup_code(&raw);
+            raw.zeroize();
+            code
         })
         .collect()
 }
@@ -261,44 +274,41 @@ fn seal(
     password: &str,
     kind: &str,
     with_backup_codes: bool,
-    new_dek: bool,
-    existing_dek: Option<[u8; 32]>,
 ) -> Result<(Envelope, VaultKey, Vec<String>)> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         bail!("password must be at least {MIN_PASSWORD_LEN} characters");
     }
-    let mut plain = serde_json::to_vec(data)?;
-    let dek = if new_dek {
-        random_bytes::<32>()
-    } else {
-        existing_dek.ok_or_else(|| anyhow!("missing vault key"))?
-    };
+    let plain = Zeroizing::new(serde_json::to_vec(data)?);
+    let dek = Zeroizing::new(random_bytes::<32>());
     let salt = random_bytes::<16>();
-    let mut kek = derive_kek(password, &salt)?;
+    let kek = derive_kek(password, &salt)?;
     let password_wrap = wrap_dek(&dek, &kek, KEY_AAD)?;
-    kek.zeroize();
 
-    let mut codes = Vec::new();
+    let mut generated_codes = Vec::new();
     let mut backup_wraps = Vec::new();
     if with_backup_codes {
         for (i, code) in generate_backup_codes().into_iter().enumerate() {
+            let code = Zeroizing::new(code);
             let id = i as u32;
-            let mut bk = backup_derived_key(&code)?;
+            let bk = Zeroizing::new(backup_derived_key(code.as_str())?);
             let nonce = random_bytes::<24>();
-            let ct = aead_encrypt(&bk, &nonce, &dek, &backup_aad(id))?;
-            bk.zeroize();
+            let ct = aead_encrypt(&bk, &nonce, &*dek, &backup_aad(id))?;
             backup_wraps.push(BackupWrap {
                 id,
                 nonce: B64.encode(nonce),
                 ciphertext: B64.encode(ct),
             });
-            codes.push(format_backup_code(&code));
+            generated_codes.push(code);
         }
     }
 
     let data_nonce = random_bytes::<24>();
     let data_ct = aead_encrypt(&dek, &data_nonce, &plain, b"racktui-data-v1")?;
-    plain.zeroize();
+    let key = VaultKey::new(*dek)?;
+    let codes = generated_codes
+        .iter()
+        .map(|code| format_backup_code(code.as_str()))
+        .collect::<Vec<_>>();
     let env = Envelope {
         magic: MAGIC.into(),
         version: VERSION,
@@ -309,15 +319,15 @@ fn seal(
         data_nonce: B64.encode(data_nonce),
         data_ciphertext: B64.encode(data_ct),
     };
-    Ok((env, VaultKey::new(dek), codes))
+    Ok((env, key, codes))
 }
 
 pub fn create_vault(data: &VaultData, password: &str) -> Result<(Envelope, VaultKey, Vec<String>)> {
-    seal(data, password, "vault", true, true, None)
+    seal(data, password, "vault", true)
 }
 
 pub fn create_export(data: &VaultData, passphrase: &str) -> Result<Envelope> {
-    let (env, _key, _codes) = seal(data, passphrase, "export", false, true, None)?;
+    let (env, _key, _codes) = seal(data, passphrase, "export", false)?;
     Ok(env)
 }
 
@@ -330,6 +340,16 @@ impl Envelope {
         if env.version != VERSION {
             bail!("unsupported vault version {}", env.version);
         }
+        if env.backup_wraps.len() > BACKUP_CODE_COUNT {
+            bail!("too many backup wraps");
+        }
+        for (i, wrap) in env.backup_wraps.iter().enumerate() {
+            if wrap.id as usize >= BACKUP_CODE_COUNT
+                || env.backup_wraps[..i].iter().any(|prev| prev.id == wrap.id)
+            {
+                bail!("invalid backup wrap id {}", wrap.id);
+            }
+        }
         Ok(env)
     }
 
@@ -340,25 +360,23 @@ impl Envelope {
     fn decrypt_data(&self, dek: &[u8; 32]) -> Result<VaultData> {
         let nonce = B64.decode(&self.data_nonce)?;
         let ct = B64.decode(&self.data_ciphertext)?;
-        let mut plain = aead_decrypt(dek, &nonce, &ct, b"racktui-data-v1")?;
-        let parsed = serde_json::from_slice(&plain).context("corrupt vault data");
-        plain.zeroize();
-        Ok(parsed?)
+        let plain = Zeroizing::new(aead_decrypt(dek, &nonce, &ct, b"racktui-data-v1")?);
+        serde_json::from_slice(&plain).context("corrupt vault data")
     }
 
     pub fn unlock_password(&self, password: &str) -> Result<(VaultKey, VaultData)> {
         let salt = B64.decode(&self.salt)?;
-        let mut kek = derive_kek(password, &salt)?;
-        let dek = unwrap_dek(&self.password_wrap, &kek, KEY_AAD)
-            .inspect_err(|_| kek.zeroize())
-            .map_err(|_| anyhow!("wrong password"))?;
-        kek.zeroize();
+        let kek = derive_kek(password, &salt)?;
+        let dek = Zeroizing::new(
+            unwrap_dek(&self.password_wrap, &kek, KEY_AAD)
+                .map_err(|_| anyhow!("wrong password"))?,
+        );
         let data = self.decrypt_data(&dek)?;
-        Ok((VaultKey::new(dek), data))
+        Ok((VaultKey::new(*dek)?, data))
     }
 
     pub fn unlock_backup_code(&self, code: &str) -> Result<(VaultKey, VaultData, usize)> {
-        let mut bk = backup_derived_key(code)?;
+        let bk = Zeroizing::new(backup_derived_key(code)?);
         let mut found = None;
         for (idx, wrap) in self.backup_wraps.iter().enumerate() {
             let nonce = match B64.decode(&wrap.nonce) {
@@ -371,16 +389,16 @@ impl Envelope {
             };
             let aad = backup_aad(wrap.id);
             if let Ok(plain) = aead_decrypt(&bk, &nonce, &ct, &aad) {
+                let plain = Zeroizing::new(plain);
                 if let Ok(dek) = <[u8; 32]>::try_from(plain.as_slice()) {
-                    found = Some((idx, dek));
+                    found = Some((idx, Zeroizing::new(dek)));
                     break;
                 }
             }
         }
-        bk.zeroize();
         let (idx, dek) = found.ok_or_else(|| anyhow!("invalid backup code"))?;
         let data = self.decrypt_data(&dek)?;
-        Ok((VaultKey::new(dek), data, idx))
+        Ok((VaultKey::new(*dek)?, data, idx))
     }
 
     /// Re-encrypt data under a brand new vault key and new backup codes.
@@ -389,12 +407,12 @@ impl Envelope {
         data: &VaultData,
         new_password: &str,
     ) -> Result<(Envelope, VaultKey, Vec<String>)> {
-        seal(data, new_password, "vault", true, true, None)
+        seal(data, new_password, "vault", true)
     }
 
     /// Persist changed data while keeping the current key and wraps.
     pub fn with_data(&self, data: &VaultData, key: &VaultKey) -> Result<Envelope> {
-        let plain = serde_json::to_vec(data)?;
+        let plain = Zeroizing::new(serde_json::to_vec(data)?);
         let nonce = random_bytes::<24>();
         let ct = aead_encrypt(key.as_bytes(), &nonce, &plain, b"racktui-data-v1")?;
         let mut out = self.clone();

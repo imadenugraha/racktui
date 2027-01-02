@@ -22,18 +22,18 @@ impl App {
                 return;
             }
             KeyCode::Char('q') => {
-                if let Some(idx) = main.active_tab {
-                    if idx < main.tabs.len() {
-                        let tab = main.tabs.remove(idx);
-                        if let Some(tx) = tab.cmd_tx {
-                            let _ = tx.send(TerminalCmd::Close);
-                        }
-                        if main.tabs.is_empty() {
-                            main.active_tab = None;
-                            main.terminal_focus = false;
-                        } else if idx >= main.tabs.len() {
-                            main.active_tab = Some(main.tabs.len() - 1);
-                        }
+                if let Some(idx) = main.active_tab
+                    && idx < main.tabs.len()
+                {
+                    let tab = main.tabs.remove(idx);
+                    if let Some(tx) = tab.cmd_tx {
+                        let _ = tx.send(TerminalCmd::Close);
+                    }
+                    if main.tabs.is_empty() {
+                        main.active_tab = None;
+                        main.terminal_focus = false;
+                    } else if idx >= main.tabs.len() {
+                        main.active_tab = Some(main.tabs.len() - 1);
                     }
                 }
                 return;
@@ -79,12 +79,11 @@ impl App {
     pub(super) fn send_terminal_data(&mut self, data: Vec<u8>) {
         if let Mode::Main(main) = &mut self.mode {
             main.clear_terminal_selection();
-            if let Some(idx) = main.active_tab {
-                if let Some(tab) = main.tabs.get(idx) {
-                    if let Some(tx) = &tab.cmd_tx {
-                        let _ = tx.send(TerminalCmd::Data(data));
-                    }
-                }
+            if let Some(idx) = main.active_tab
+                && let Some(tab) = main.tabs.get(idx)
+                && let Some(tx) = &tab.cmd_tx
+            {
+                let _ = tx.send(TerminalCmd::Data(data));
             }
         }
     }
@@ -102,12 +101,11 @@ impl App {
         }
         let bytes = key_to_terminal_bytes(key);
         if !bytes.is_empty() {
-            if let Mode::Main(main) = &mut self.mode {
-                if let Some(idx) = main.active_tab {
-                    if let Some(tab) = main.tabs.get_mut(idx) {
-                        tab.parser.screen_mut().set_scrollback(0);
-                    }
-                }
+            if let Mode::Main(main) = &mut self.mode
+                && let Some(idx) = main.active_tab
+                && let Some(tab) = main.tabs.get_mut(idx)
+            {
+                tab.parser.screen_mut().set_scrollback(0);
             }
             self.send_terminal_data(bytes);
         }
@@ -271,12 +269,12 @@ impl App {
                         }
                     }
                     ClickAction::Tab(idx) => {
-                        if let Mode::Main(main) = &mut self.mode {
-                            if *idx < main.tabs.len() {
-                                main.active_tab = Some(*idx);
-                                main.terminal_focus = true;
-                                main.last_activity = Instant::now();
-                            }
+                        if let Mode::Main(main) = &mut self.mode
+                            && *idx < main.tabs.len()
+                        {
+                            main.active_tab = Some(*idx);
+                            main.terminal_focus = true;
+                            main.last_activity = Instant::now();
                         }
                     }
                     _ => {}

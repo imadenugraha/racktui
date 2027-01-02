@@ -90,16 +90,16 @@ fn cli_action() -> CliAction {
     if args.is_empty() {
         return CliAction::LaunchTui;
     }
-    if args.len() == 1 {
-        if let Some(arg) = args[0].to_str() {
-            if VERSION_FLAGS.contains(&arg) {
-                println!("racktui {}", env!("CARGO_PKG_VERSION"));
-                return CliAction::Exit;
-            }
-            if HELP_FLAGS.contains(&arg) {
-                print!("{HELP}");
-                return CliAction::Exit;
-            }
+    if args.len() == 1
+        && let Some(arg) = args[0].to_str()
+    {
+        if VERSION_FLAGS.contains(&arg) {
+            println!("racktui {}", env!("CARGO_PKG_VERSION"));
+            return CliAction::Exit;
+        }
+        if HELP_FLAGS.contains(&arg) {
+            print!("{HELP}");
+            return CliAction::Exit;
         }
     }
     let bad = args
@@ -134,14 +134,9 @@ async fn main() -> Result<()> {
     let (app_tx, app_rx) = mpsc::unbounded_channel::<AppEvent>();
     let (input_tx, input_rx) = mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
-        loop {
-            match event::read() {
-                Ok(ev) => {
-                    if input_tx.send(ev).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        while let Ok(ev) = event::read() {
+            if input_tx.send(ev).is_err() {
+                break;
             }
         }
     });

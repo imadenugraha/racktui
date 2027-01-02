@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use ratatui::layout::Rect;
 
@@ -57,6 +57,14 @@ struct PendingCopy {
     target: CopyTarget,
 }
 
+#[derive(Default)]
+pub(crate) struct DetachedRuntime {
+    pub(crate) transfer: Option<TransferState>,
+    pub(crate) tunnels: HashMap<String, RunningTunnel>,
+    pub(crate) tunnel_notes: HashMap<String, String>,
+    pub(crate) messages: VecDeque<(bool, String)>,
+}
+
 pub struct App {
     pub paths: Paths,
     pub config: Config,
@@ -67,6 +75,9 @@ pub struct App {
     clipboard: ClipboardService,
     pending_copy: Option<PendingCopy>,
     pub pending_paste: VecDeque<(PasteToken, PasteTarget)>,
+    pub(crate) detached: DetachedRuntime,
+    pub(crate) next_tab_id: u64,
+    pub(crate) next_sftp_session: u64,
 }
 
 impl App {
@@ -74,6 +85,39 @@ impl App {
         if let Ok(s) = toml::to_string(&self.config) {
             let _ = std::fs::write(self.paths.config(), s);
         }
+    }
+
+    pub fn detached_background_summary(&self) -> Option<String> {
+        let transfers = usize::from(
+            self.detached
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.active.is_some()),
+        );
+        let tunnels = self
+            .detached
+            .tunnels
+            .values()
+            .filter(|tunnel| tunnel.active)
+            .count();
+        let mut parts = Vec::new();
+        if transfers > 0 {
+            parts.push(format!(
+                "{transfers} {}",
+                if transfers == 1 {
+                    "transfer"
+                } else {
+                    "transfers"
+                }
+            ));
+        }
+        if tunnels > 0 {
+            parts.push(format!(
+                "{tunnels} {}",
+                if tunnels == 1 { "tunnel" } else { "tunnels" }
+            ));
+        }
+        (!parts.is_empty()).then(|| format!("background active: {}", parts.join(" · ")))
     }
 }
 

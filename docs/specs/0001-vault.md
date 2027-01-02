@@ -9,7 +9,7 @@ or a single-use **Backup Code**, and move it via encrypted **Export**/**Import**
 - **VAULT-2**: Creating a Vault produces 10 single-use Backup Codes; any code unlocks the Vault.
 - **VAULT-3**: Re-encrypting after a Backup Code use or password change rotates the vault key, generates 10 new Backup Codes, and invalidates the old password and all old codes.
 - **VAULT-4**: Export encrypts Vault data under a separate passphrase, has kind `export`, and carries zero Backup Codes; the exported container unlocks with that passphrase.
-- **VAULT-5**: Parsing rejects wrong magic/version, and tampered ciphertext fails authentication.
+- **VAULT-5**: Parsing rejects wrong magic/version and duplicate or out-of-range Backup Code wrap ids, and tampered ciphertext fails authentication.
 - **VAULT-6**: Saving updated data with `Envelope::with_data` keeps the same password/backup-code wraps while the new data is returned on unlock.
 
 ## Scenarios
@@ -33,5 +33,5 @@ or a single-use **Backup Code**, and move it via encrypted **Export**/**Import**
 - `backup_codes_unlock_vault` (`tests/specs/vault_spec.rs`) — VAULT-2
 - `rotation_invalidates_old_password_and_codes` (`tests/specs/vault_spec.rs`) — VAULT-3
 - `export_has_no_backup_codes_and_roundtrips`, `export_passphrase_enforces_minimum` (`tests/specs/vault_spec.rs`) — VAULT-4
-- `tampered_ciphertext_rejected`, `parse_rejects_bad_magic_or_version` (`tests/specs/vault_spec.rs`) — VAULT-5
+- `tampered_ciphertext_rejected`, `parse_rejects_bad_magic_or_version`, `parse_rejects_duplicate_or_out_of_range_backup_wrap_ids` (`tests/specs/vault_spec.rs`) — VAULT-5
 - `with_data_preserves_unlock_paths` (`tests/specs/vault_spec.rs`) — VAULT-6

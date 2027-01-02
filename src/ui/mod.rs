@@ -49,8 +49,9 @@ impl App {
             return;
         }
         let mut zones: Vec<(Rect, ClickAction)> = Vec::new();
+        let detached_notice = self.detached_background_summary();
         match &mut self.mode {
-            Mode::Lock(lock) => render_lock(frame, lock, &mut zones, p),
+            Mode::Lock(lock) => render_lock(frame, lock, &mut zones, p, detached_notice.as_deref()),
             Mode::ShowCodes(codes) => {
                 render_codes_screen(frame, codes, &mut zones, p);
             }

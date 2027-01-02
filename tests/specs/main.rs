@@ -1,10 +1,11 @@
+mod ci_workflow_spec;
 mod cli_spec;
 mod clipboard_spec;
 mod critical_safety_spec;
 mod debian_package_spec;
 mod domain_spec;
+mod lock_sessions_spec;
 mod release_workflow_spec;
-mod security_advisory_spec;
 mod sftp_disconnect_spec;
 mod ssh_boundary_spec;
 mod storage_spec;

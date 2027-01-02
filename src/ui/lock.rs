@@ -64,6 +64,7 @@ pub(super) fn render_lock(
     lock: &mut LockUi,
     zones: &mut Vec<(Rect, ClickAction)>,
     p: Palette,
+    detached_notice: Option<&str>,
 ) {
     let area = frame.area();
     frame.render_widget(
@@ -91,6 +92,15 @@ pub(super) fn render_lock(
             .alignment(Alignment::Center),
         Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), 1),
     );
+    if let Some(notice) = detached_notice {
+        let width = area.width.saturating_sub(4);
+        frame.render_widget(
+            Paragraph::new(truncate(notice, width as usize))
+                .style(Style::default().fg(p.muted))
+                .alignment(Alignment::Center),
+            Rect::new(area.x + 2, area.y + 2, width, 1),
+        );
+    }
     match lock {
         LockUi::ImportPath { input, error } => {
             let modal = render_text_input_modal(
@@ -346,6 +356,7 @@ pub(super) fn render_lock(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Rendering helper needs frame, geometry, input state, and palette.
 pub(super) fn render_text_input_modal(
     frame: &mut Frame,
     area: Rect,

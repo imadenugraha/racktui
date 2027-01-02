@@ -147,6 +147,7 @@ fn terminal_tab(id: u64, title: &str) -> TerminalTab {
         id,
         title: title.into(),
         cmd_tx: None,
+        abort: None,
         parser,
         status: String::new(),
         error: None,
@@ -409,14 +410,14 @@ fn ascii_art_renders_centered_on_lock_screen() {
                 rows[y]
             );
         }
-        for y in 4..=8 {
-            let chars: Vec<char> = rows[y].chars().collect();
-            for x in 1..99 {
+        for (y, row) in rows.iter().enumerate().take(9).skip(4) {
+            let chars: Vec<char> = row.chars().collect();
+            for (x, ch) in chars.iter().enumerate().skip(1).take(98) {
                 if x < art_x_usize || x >= art_x_usize + width {
                     assert_eq!(
-                        chars[x], ' ',
+                        *ch, ' ',
                         "{name}: row {y} has non-art content at x={x}: {:?}",
-                        rows[y]
+                        row
                     );
                 }
             }

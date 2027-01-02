@@ -1,11 +1,14 @@
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::BaseDirs;
+use zeroize::Zeroize;
 
 use crate::crypto::{Envelope, MIN_PASSWORD_LEN, create_vault};
 use crate::model::*;
+use crate::sftp;
 use crate::storage::{self, Paths};
 
 use super::*;
@@ -43,6 +46,9 @@ impl App {
             clipboard,
             pending_copy: None,
             pending_paste: VecDeque::new(),
+            detached: DetachedRuntime::default(),
+            next_tab_id: 1,
+            next_sftp_session: 0,
         }
     }
 
@@ -52,15 +58,15 @@ impl App {
 
     pub(super) fn expand_path(input: &str) -> PathBuf {
         let trimmed = input.trim();
-        if trimmed == "~" {
-            if let Some(d) = Self::base_dirs() {
-                return d.home_dir().to_path_buf();
-            }
+        if trimmed == "~"
+            && let Some(d) = Self::base_dirs()
+        {
+            return d.home_dir().to_path_buf();
         }
-        if let Some(rest) = trimmed.strip_prefix("~/") {
-            if let Some(d) = Self::base_dirs() {
-                return d.home_dir().join(rest);
-            }
+        if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(d) = Self::base_dirs()
+        {
+            return d.home_dir().join(rest);
         }
         PathBuf::from(trimmed)
     }
@@ -71,7 +77,22 @@ impl App {
     }
 
     pub fn enter_main(&mut self, unlocked: Unlocked) {
-        let main = MainState::new(unlocked, &self.config);
+        let mut main = MainState::new(unlocked, &self.config);
+        main.next_tab_id = self.next_tab_id.max(1);
+        if let Some(transfer) = self.detached.transfer.take() {
+            main.transfer = transfer;
+        } else {
+            main.transfer.session_id = self.next_sftp_session;
+        }
+        main.running_tunnels = std::mem::take(&mut self.detached.tunnels);
+        main.tunnel_notes = std::mem::take(&mut self.detached.tunnel_notes);
+        for (is_error, message) in std::mem::take(&mut self.detached.messages) {
+            if is_error {
+                main.set_error(message);
+            } else {
+                main.set_status(message);
+            }
+        }
         self.mode = Mode::Main(main);
         self.pending_copy = None;
         self.pending_paste.clear();
@@ -80,7 +101,25 @@ impl App {
     pub fn shutdown(&mut self) {
         if let Mode::Main(main) = &mut self.mode {
             main.close_all_network();
+        } else if let Mode::ShowCodes(codes) = &mut self.mode {
+            for code in &mut codes.codes {
+                code.zeroize();
+            }
         }
+        if let Some(mut transfer) = self.detached.transfer.take() {
+            if let Some(active) = &transfer.active {
+                active.cancel.store(true, Ordering::Relaxed);
+            }
+            if let Some(abort) = transfer.connect_abort.take() {
+                abort.abort();
+            }
+            transfer.handle = None;
+        }
+        for (_, running) in self.detached.tunnels.drain() {
+            running.abort.abort();
+        }
+        self.detached.tunnel_notes.clear();
+        self.detached.messages.clear();
         self.clipboard.clear();
         self.pending_copy = None;
         self.pending_paste.clear();
@@ -96,7 +135,64 @@ impl App {
 
     pub(super) fn lock(&mut self) {
         if let Mode::Main(main) = &mut self.mode {
-            main.close_all_network();
+            let max_tab_id = main
+                .tabs
+                .iter()
+                .map(|tab| tab.id.saturating_add(1))
+                .max()
+                .unwrap_or(1);
+            self.next_tab_id = self
+                .next_tab_id
+                .max(main.next_tab_id)
+                .max(max_tab_id)
+                .max(1);
+            self.next_sftp_session = self
+                .next_sftp_session
+                .max(main.transfer.session_id.saturating_add(1));
+
+            for tab in &mut main.tabs {
+                if let Some(tx) = &tab.cmd_tx {
+                    let _ = tx.send(crate::ui_events::TerminalCmd::Close);
+                }
+                if let Some(abort) = tab.abort.take() {
+                    abort.abort();
+                }
+            }
+            main.tabs.clear();
+            main.active_tab = None;
+            main.terminal_focus = false;
+            main.terminal_selection = None;
+            main.overlay = Overlay::None;
+            main.pending_prompts.clear();
+            main.pending_transfer = None;
+
+            if main.transfer.active.is_some() {
+                debug_assert!(self.detached.transfer.is_none());
+                if let Some(abort) = main.transfer.connect_abort.take() {
+                    abort.abort();
+                }
+                let transfer =
+                    std::mem::replace(&mut main.transfer, TransferState::new(&self.config));
+                self.detached.transfer = Some(transfer);
+            } else {
+                if let Some(abort) = main.transfer.connect_abort.take() {
+                    abort.abort();
+                }
+                if let Some(handle) = main.transfer.handle.take() {
+                    sftp::spawn_disconnect(handle);
+                }
+            }
+
+            for (id, running) in std::mem::take(&mut main.running_tunnels) {
+                if running.active {
+                    self.detached.tunnels.insert(id, running);
+                } else {
+                    running.abort.abort();
+                }
+            }
+            self.detached
+                .tunnel_notes
+                .extend(std::mem::take(&mut main.tunnel_notes));
         }
         self.clipboard.clear();
         self.pending_copy = None;
@@ -129,8 +225,8 @@ impl App {
         }
     }
 
-    fn handle_lock_submit(&mut self, lock: LockUi) {
-        match lock {
+    fn handle_lock_submit(&mut self, mut lock: LockUi) {
+        match &mut lock {
             LockUi::Password { secret, .. } => {
                 let result = self
                     .load_envelope()
@@ -154,6 +250,7 @@ impl App {
             }
             LockUi::SetupEnter { secret, .. } => {
                 if secret.text.chars().count() < MIN_PASSWORD_LEN {
+                    let secret = std::mem::take(secret);
                     self.mode = Mode::Lock(LockUi::SetupEnter {
                         secret,
                         error: Some(format!(
@@ -161,8 +258,9 @@ impl App {
                         )),
                     });
                 } else {
-                    let first = secret.text;
-                    let confirm = confirm_secret(&first, secret.generated);
+                    let generated = secret.generated;
+                    let first = secret.take_text();
+                    let confirm = confirm_secret(&first, generated);
                     self.mode = Mode::Lock(LockUi::SetupConfirm {
                         first,
                         secret: confirm,
@@ -171,6 +269,7 @@ impl App {
                 }
             }
             LockUi::SetupConfirm { first, secret, .. } => {
+                let mut first = std::mem::take(first);
                 if secret.text != first {
                     self.mode = Mode::Lock(LockUi::SetupConfirm {
                         first,
@@ -201,6 +300,7 @@ impl App {
                             });
                             return;
                         }
+                        first.zeroize();
                         self.mode = Mode::ShowCodes(CodesUi::new(
                             codes,
                             Unlocked {
@@ -241,7 +341,9 @@ impl App {
                 }
             }
             LockUi::BackupNew { data, secret, .. } => {
+                let data = std::mem::take(data);
                 if secret.text.chars().count() < MIN_PASSWORD_LEN {
+                    let secret = std::mem::take(secret);
                     self.mode = Mode::Lock(LockUi::BackupNew {
                         data,
                         secret,
@@ -250,8 +352,9 @@ impl App {
                         )),
                     });
                 } else {
-                    let first = secret.text;
-                    let confirm = confirm_secret(&first, secret.generated);
+                    let generated = secret.generated;
+                    let first = secret.take_text();
+                    let confirm = confirm_secret(&first, generated);
                     self.mode = Mode::Lock(LockUi::BackupConfirm {
                         data,
                         first,
@@ -266,6 +369,8 @@ impl App {
                 secret,
                 ..
             } => {
+                let data = std::mem::take(data);
+                let mut first = std::mem::take(first);
                 if secret.text != first {
                     self.mode = Mode::Lock(LockUi::BackupConfirm {
                         data,
@@ -279,7 +384,7 @@ impl App {
                     Ok((env, key, codes)) => {
                         if let Err(e) = env
                             .to_bytes()
-                            .and_then(|b| Ok(storage::write_private(&self.paths.vault(), &b)?))
+                            .and_then(|b| storage::write_private(&self.paths.vault(), &b))
                         {
                             self.mode = Mode::Lock(LockUi::BackupConfirm {
                                 data,
@@ -289,6 +394,7 @@ impl App {
                             });
                             return;
                         }
+                        first.zeroize();
                         self.mode = Mode::ShowCodes(CodesUi::new(
                             codes,
                             Unlocked {
@@ -312,7 +418,8 @@ impl App {
                 }
             }
             LockUi::ImportPath { input, .. } => {
-                let path = Self::expand_path(&input);
+                let path = Self::expand_path(input);
+                let input = std::mem::take(input);
                 match Envelope::parse(&match std::fs::read(&path) {
                     Ok(b) => b,
                     Err(e) => {
@@ -345,10 +452,11 @@ impl App {
                 }
             }
             LockUi::ImportPassphrase { path, input, .. } => {
+                let path = std::mem::take(path);
                 let result = std::fs::read(&path)
                     .map_err(anyhow::Error::from)
                     .and_then(|b| Envelope::parse(&b))
-                    .and_then(|env| env.unlock_password(&input).map(|(_k, d)| d));
+                    .and_then(|env| env.unlock_password(input).map(|(_k, d)| d));
                 match result {
                     Ok(data) => {
                         self.mode = Mode::Lock(LockUi::ImportNew {
@@ -367,7 +475,9 @@ impl App {
                 }
             }
             LockUi::ImportNew { data, secret, .. } => {
+                let data = std::mem::take(data);
                 if secret.text.chars().count() < MIN_PASSWORD_LEN {
+                    let secret = std::mem::take(secret);
                     self.mode = Mode::Lock(LockUi::ImportNew {
                         data,
                         secret,
@@ -376,8 +486,9 @@ impl App {
                         )),
                     });
                 } else {
-                    let first = secret.text;
-                    let confirm = confirm_secret(&first, secret.generated);
+                    let generated = secret.generated;
+                    let first = secret.take_text();
+                    let confirm = confirm_secret(&first, generated);
                     self.mode = Mode::Lock(LockUi::ImportConfirm {
                         data,
                         first,
@@ -392,6 +503,8 @@ impl App {
                 secret,
                 ..
             } => {
+                let data = std::mem::take(data);
+                let first = std::mem::take(first);
                 if secret.text != first {
                     self.mode = Mode::Lock(LockUi::ImportConfirm {
                         data,
@@ -425,46 +538,52 @@ impl App {
                 password,
                 backup,
                 ..
-            } => match create_vault(&data, &password) {
-                Ok((env, key, codes)) => {
-                    let write = env
-                        .to_bytes()
-                        .and_then(|b| Ok(storage::write_private(&self.paths.vault(), &b)?));
-                    if let Err(e) = write {
+            } => {
+                let data = std::mem::take(data);
+                let mut password = std::mem::take(password);
+                let backup = backup.take();
+                match create_vault(&data, &password) {
+                    Ok((env, key, codes)) => {
+                        let write = env
+                            .to_bytes()
+                            .and_then(|b| storage::write_private(&self.paths.vault(), &b));
+                        if let Err(e) = write {
+                            self.mode = Mode::Lock(LockUi::ImportReplace {
+                                data,
+                                password,
+                                backup,
+                                error: Some(format!("save vault failed: {e:#}")),
+                            });
+                            return;
+                        }
+                        password.zeroize();
+                        let status = match backup {
+                            Some(p) => format!(
+                                "vault imported; old Vault backed up to {} (copy it back to rollback)",
+                                p.display()
+                            ),
+                            None => "vault imported".into(),
+                        };
+                        self.mode = Mode::ShowCodes(CodesUi::new(
+                            codes,
+                            Unlocked {
+                                envelope: env,
+                                key,
+                                data,
+                                status: Some(status),
+                            },
+                        ));
+                    }
+                    Err(e) => {
                         self.mode = Mode::Lock(LockUi::ImportReplace {
                             data,
                             password,
                             backup,
-                            error: Some(format!("save vault failed: {e:#}")),
+                            error: Some(format!("{e:#}")),
                         });
-                        return;
                     }
-                    let status = match backup {
-                        Some(p) => format!(
-                            "vault imported; old Vault backed up to {} (copy it back to rollback)",
-                            p.display()
-                        ),
-                        None => "vault imported".into(),
-                    };
-                    self.mode = Mode::ShowCodes(CodesUi::new(
-                        codes,
-                        Unlocked {
-                            envelope: env,
-                            key,
-                            data,
-                            status: Some(status),
-                        },
-                    ));
                 }
-                Err(e) => {
-                    self.mode = Mode::Lock(LockUi::ImportReplace {
-                        data,
-                        password,
-                        backup,
-                        error: Some(format!("{e:#}")),
-                    });
-                }
-            },
+            }
         }
     }
 
@@ -495,11 +614,9 @@ impl App {
                     KeyCode::Backspace => {
                         input.pop();
                     }
-                    KeyCode::Char(c) => {
-                        if !ctrl && !alt {
-                            input.push(c);
-                            *error = None;
-                        }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        input.push(c);
+                        *error = None;
                     }
                     _ => {}
                 },
@@ -517,11 +634,9 @@ impl App {
                     KeyCode::Backspace => {
                         input.pop();
                     }
-                    KeyCode::Char(c) => {
-                        if !ctrl && !alt {
-                            input.push(c);
-                            *error = None;
-                        }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        input.push(c);
+                        *error = None;
                     }
                     _ => {}
                 },

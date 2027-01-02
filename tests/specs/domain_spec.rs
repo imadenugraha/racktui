@@ -65,7 +65,7 @@ fn parse_tags_trims_dedupes_and_parses_ports() {
 }
 
 #[test]
-fn host_key_verdict_and_trust_replacement() {
+fn host_key_verdict_and_trust_are_scoped_per_key_type() {
     let mut known = vec![KnownHost {
         address: "10.0.0.10".into(),
         port: 2222,
@@ -73,19 +73,27 @@ fn host_key_verdict_and_trust_replacement() {
         fingerprint: "SHA256:old".into(),
     }];
     assert_eq!(
-        host_key_verdict(&known, "10.0.0.10", 2222, "SHA256:old"),
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-ed25519", "SHA256:old"),
         HostKeyVerdict::Trusted
     );
     assert_eq!(
-        host_key_verdict(&known, "10.0.0.10", 2222, "SHA256:new"),
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-ed25519", "SHA256:new"),
         HostKeyVerdict::Mismatch
     );
     assert_eq!(
-        host_key_verdict(&known, "10.0.0.11", 2222, "SHA256:old"),
+        host_key_verdict(&known, "10.0.0.11", 2222, "ssh-ed25519", "SHA256:old"),
         HostKeyVerdict::Unknown
     );
     assert_eq!(
-        host_key_verdict(&known, "10.0.0.10", 22, "SHA256:old"),
+        host_key_verdict(&known, "10.0.0.10", 22, "ssh-ed25519", "SHA256:old"),
+        HostKeyVerdict::Unknown
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:old"),
+        HostKeyVerdict::Unknown
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:rsa"),
         HostKeyVerdict::Unknown
     );
 
@@ -100,7 +108,53 @@ fn host_key_verdict_and_trust_replacement() {
     );
     assert_eq!(known.len(), 1);
     assert_eq!(
-        host_key_verdict(&known, "10.0.0.10", 2222, "SHA256:new"),
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-ed25519", "SHA256:new"),
+        HostKeyVerdict::Trusted
+    );
+
+    trust_known_host(
+        &mut known,
+        KnownHost {
+            address: "10.0.0.10".into(),
+            port: 2222,
+            key_type: "ssh-rsa".into(),
+            fingerprint: "SHA256:rsa".into(),
+        },
+    );
+    assert_eq!(known.len(), 2);
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-ed25519", "SHA256:new"),
+        HostKeyVerdict::Trusted
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:rsa"),
+        HostKeyVerdict::Trusted
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:other-rsa"),
+        HostKeyVerdict::Mismatch
+    );
+
+    trust_known_host(
+        &mut known,
+        KnownHost {
+            address: "10.0.0.10".into(),
+            port: 2222,
+            key_type: "ssh-rsa".into(),
+            fingerprint: "SHA256:rotated-rsa".into(),
+        },
+    );
+    assert_eq!(known.len(), 2);
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-ed25519", "SHA256:new"),
+        HostKeyVerdict::Trusted
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:rsa"),
+        HostKeyVerdict::Mismatch
+    );
+    assert_eq!(
+        host_key_verdict(&known, "10.0.0.10", 2222, "ssh-rsa", "SHA256:rotated-rsa"),
         HostKeyVerdict::Trusted
     );
 
@@ -113,7 +167,7 @@ fn host_key_verdict_and_trust_replacement() {
             fingerprint: "SHA256:other".into(),
         },
     );
-    assert_eq!(known.len(), 2);
+    assert_eq!(known.len(), 3);
 }
 
 #[test]
