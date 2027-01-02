@@ -186,40 +186,19 @@ pub struct KnownHost {
     pub fingerprint: String,
 }
 
+impl KnownHost {
+    pub fn matches_endpoint(&self, address: &str, port: u16, key_type: &str) -> bool {
+        self.address == address && self.port == port && self.key_type == key_type
+    }
+}
+
 impl Drop for VaultData {
     fn drop(&mut self) {
-        for h in &mut self.hosts {
-            h.id.zeroize();
-            h.label.zeroize();
-            h.address.zeroize();
-            h.user.zeroize();
-            if let Some(p) = &mut h.password {
-                p.zeroize();
-            }
-            if let Some(k) = &mut h.key_id {
-                k.zeroize();
-            }
-            if let Some(f) = &mut h.folder_id {
-                f.zeroize();
-            }
-            for t in &mut h.tags {
-                t.zeroize();
-            }
-        }
+        // Host and SshKeyRecord zeroize themselves in their own Drop impls.
         for f in &mut self.folders {
             f.id.zeroize();
             f.name.zeroize();
             if let Some(p) = &mut f.parent_id {
-                p.zeroize();
-            }
-        }
-        for k in &mut self.keys {
-            k.id.zeroize();
-            k.name.zeroize();
-            k.algorithm.zeroize();
-            k.private_key.zeroize();
-            k.public_key.zeroize();
-            if let Some(p) = &mut k.passphrase {
                 p.zeroize();
             }
         }

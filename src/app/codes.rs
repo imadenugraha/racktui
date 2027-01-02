@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::*;
 
@@ -22,10 +22,9 @@ impl App {
             }),
         );
         if let Mode::ShowCodes(mut codes) = mode {
-            for code in &mut codes.codes {
-                code.zeroize();
+            if let Some(next) = codes.next.take() {
+                self.enter_main(next);
             }
-            self.enter_main(codes.next);
         } else {
             self.mode = mode;
         }
@@ -87,15 +86,15 @@ impl App {
         codes: &[String],
         selected: usize,
         all: bool,
-    ) -> Option<(String, usize, usize)> {
+    ) -> Option<(Zeroizing<String>, usize, usize)> {
         if codes.is_empty() {
             return None;
         }
         let idx = selected.min(codes.len() - 1);
         let text = if all {
-            codes.join("\n")
+            Zeroizing::new(codes.join("\n"))
         } else {
-            codes[idx].clone()
+            Zeroizing::new(codes[idx].clone())
         };
         Some((text, idx, codes.len()))
     }

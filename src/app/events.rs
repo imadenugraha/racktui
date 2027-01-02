@@ -122,7 +122,7 @@ impl App {
                     self.detached.tunnel_notes.insert(id, message.clone());
                     self.detached
                         .messages
-                        .push_back((true, format!("tunnel error: {message}")));
+                        .push_back(DetachedMessage::Error(format!("tunnel error: {message}")));
                 }
             }
             AppEvent::SftpConnected {
@@ -273,11 +273,15 @@ impl App {
                     transfer.active = None;
                     if ok {
                         transfer.reload_local();
-                        self.detached.messages.push_back((false, message));
+                        self.detached
+                            .messages
+                            .push_back(DetachedMessage::Status(message));
                     } else {
                         self.detached
                             .messages
-                            .push_back((true, format!("transfer failed: {message}")));
+                            .push_back(DetachedMessage::Error(format!(
+                                "transfer failed: {message}"
+                            )));
                     }
                 }
             }

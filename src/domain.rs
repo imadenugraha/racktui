@@ -72,7 +72,7 @@ pub fn host_key_verdict(
 ) -> HostKeyVerdict {
     let same_key: Vec<&KnownHost> = known
         .iter()
-        .filter(|k| k.address == address && k.port == port && k.key_type == key_type)
+        .filter(|k| k.matches_endpoint(address, port, key_type))
         .collect();
     if same_key.iter().any(|k| k.fingerprint == fingerprint) {
         HostKeyVerdict::Trusted
@@ -84,9 +84,7 @@ pub fn host_key_verdict(
 }
 
 pub fn trust_known_host(known: &mut Vec<KnownHost>, new: KnownHost) {
-    known.retain(|k| {
-        !(k.address == new.address && k.port == new.port && k.key_type == new.key_type)
-    });
+    known.retain(|k| !k.matches_endpoint(&new.address, new.port, &new.key_type));
     known.push(new);
 }
 

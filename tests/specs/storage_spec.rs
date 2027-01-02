@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use racktui::crypto::{Envelope, Wrap};
@@ -167,6 +168,60 @@ fn write_private_removes_temp_when_rename_fails() {
         .collect();
     names.sort();
     assert_eq!(names, ["vault"]);
+}
+
+#[test]
+fn write_private_write_failure_helper() {
+    let Some(target) = std::env::var_os("RACKTUI_WRITE_FAIL_TARGET") else {
+        return;
+    };
+    // Ignore SIGXFSZ so exceeding RLIMIT_FSIZE returns EFBIG from write instead
+    // of terminating the child process; the limit affects only this process.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+    }
+    let limit = libc::rlimit {
+        rlim_cur: 4096,
+        rlim_max: 4096,
+    };
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) },
+        0,
+        "setrlimit failed"
+    );
+    let bytes = vec![0x5a; 64 * 1024];
+    assert!(
+        write_private(Path::new(&target), &bytes).is_err(),
+        "write beyond RLIMIT_FSIZE must fail"
+    );
+}
+
+#[test]
+fn write_private_write_failure_keeps_existing_file_and_cleans_temp() {
+    let t = TestPaths::new("write-fail");
+    let path = t.paths.data_dir.join("vault");
+    write_private(&path, b"original").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let status = Command::new(exe)
+        .args([
+            "--exact",
+            "storage_spec::write_private_write_failure_helper",
+            "--nocapture",
+        ])
+        .env("RACKTUI_WRITE_FAIL_TARGET", &path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "write-failure helper failed: {status}");
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let names: Vec<_> = fs::read_dir(&t.paths.data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["vault"], "temp file leaked after write failure");
 }
 
 #[test]

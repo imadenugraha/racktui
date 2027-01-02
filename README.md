@@ -63,11 +63,11 @@ Binary debug ada di `target/debug/racktui`; build optimized dengan `make release
 | `build` | `cargo build --locked` | Build binary debug |
 | `release` | `cargo build --locked --release` | Build binary optimized |
 | `run` | `cargo run --locked` | Jalankan aplikasi |
-| `test` | `cargo test --locked` | Jalankan semua test |
+| `test` | `cargo test --locked --all-targets` | Jalankan semua test |
 | `check` | `cargo check --locked --all-targets` | Type-check semua target |
 | `fmt` | `cargo fmt --all` | Format kode |
 | `fmt-check` | `cargo fmt --all -- --check` | Cek format tanpa mengubah file |
-| `clippy` | `cargo clippy --locked --all-targets` | Jalankan lint Clippy |
+| `clippy` | `cargo clippy --locked --all-targets -- -D warnings` | Jalankan lint Clippy tanpa warning |
 | `clean` | `cargo clean` | Hapus artefak build |
 | `deb` | `cargo deb --locked --profile release` + `verify_deb.py` | Build dan verifikasi `.deb` lokal dengan `cargo-deb` 3.8.0 |
 | `deb-container` | container `rust:1.89.0-bookworm` + `verify_deb.py` | Build dan verifikasi `.deb` di baseline Debian 12 |

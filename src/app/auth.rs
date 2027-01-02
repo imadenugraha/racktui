@@ -86,11 +86,10 @@ impl App {
         }
         main.running_tunnels = std::mem::take(&mut self.detached.tunnels);
         main.tunnel_notes = std::mem::take(&mut self.detached.tunnel_notes);
-        for (is_error, message) in std::mem::take(&mut self.detached.messages) {
-            if is_error {
-                main.set_error(message);
-            } else {
-                main.set_status(message);
+        for message in std::mem::take(&mut self.detached.messages) {
+            match message {
+                DetachedMessage::Status(message) => main.set_status(message),
+                DetachedMessage::Error(message) => main.set_error(message),
             }
         }
         self.mode = Mode::Main(main);
@@ -101,10 +100,6 @@ impl App {
     pub fn shutdown(&mut self) {
         if let Mode::Main(main) = &mut self.mode {
             main.close_all_network();
-        } else if let Mode::ShowCodes(codes) = &mut self.mode {
-            for code in &mut codes.codes {
-                code.zeroize();
-            }
         }
         if let Some(mut transfer) = self.detached.transfer.take() {
             if let Some(active) = &transfer.active {

@@ -16,9 +16,10 @@ Locking the Vault must stop interactive terminal access and unfinished connectio
 - **LOCK-3**: Transfer progress/finish/error and tunnel status events arriving while locked update detached state (not lost) and are shown as status/error after unlock.
 - **LOCK-4**: The lock screen shows a non-secret indicator when detached transfers/tunnels are still active.
 - **LOCK-5**: `shutdown()` (application exit) cancels detached transfer and aborts all detached tunnels; lock itself does not.
-- **LOCK-6**: Worker events carrying a session id/generation from before lock are ignored after unlock; concurrent lock/unlock races do not leak stale state.
+- **LOCK-6**: After unlock, terminal/SFTP worker events carrying pre-lock tab/session IDs are ignored, and tunnel status for an unknown/cancelled tunnel is ignored; Host Key prompts arriving while locked are rejected and never accepted.
 
 ## Test Mapping
 - `lock_cancels_terminal_and_pending_connects_but_keeps_active_transfer_and_tunnel` (`tests/specs/lock_sessions_spec.rs`) — LOCK-1, LOCK-2
 - `detached_transfer_and_tunnel_events_replay_after_unlock_and_lock_screen_shows_indicator` (`tests/specs/lock_sessions_spec.rs`) — LOCK-2, LOCK-3, LOCK-4
+- `auto_lock_keeps_detached_work_and_replays_error_events` (`tests/specs/lock_sessions_spec.rs`) — LOCK-2, LOCK-3
 - `shutdown_stops_detached_work_and_stale_generation_events_are_ignored` (`tests/specs/lock_sessions_spec.rs`) — LOCK-5, LOCK-6

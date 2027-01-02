@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::net::SocketAddr;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -20,6 +20,59 @@ use russh_sftp::protocol::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+pub fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+pub fn read_repo_file(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
+pub fn assert_actions_pinned(workflow: &str, minimum: usize) {
+    let mut uses_refs = Vec::new();
+    for line in workflow.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("- uses:")
+            .or_else(|| trimmed.strip_prefix("uses:"));
+        if let Some(rest) = rest {
+            let reference = rest.split('#').next().unwrap().trim();
+            uses_refs.push(reference.to_string());
+        }
+    }
+    assert!(
+        uses_refs.len() >= minimum,
+        "expected at least {minimum} pinned action references, found {uses_refs:?}"
+    );
+    for reference in uses_refs {
+        let (_, pin) = reference
+            .split_once('@')
+            .unwrap_or_else(|| panic!("action reference is not pinned: {reference}"));
+        assert_eq!(pin.len(), 40, "action pin is not a full SHA: {reference}");
+        assert!(
+            pin.chars().all(|character| character.is_ascii_hexdigit()),
+            "action pin is not hex: {reference}"
+        );
+    }
+}
+
+pub struct NoClipboard;
+
+impl ClipboardBackend for NoClipboard {
+    fn is_available(&self) -> bool {
+        false
+    }
+
+    fn write(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub struct FakeClock {

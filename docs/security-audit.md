@@ -16,9 +16,10 @@ Scope: local Vault cryptography and key lifecycle, Host Key verification, in-mem
 - Verification is centralized in the SSH connect path shared by terminals, SFTP, and Tunnels.
 
 ### Secret handling in memory
-- Vault data and worker clones zeroize secret strings/keys on drop where owned by the application; clipboard worker payload copies are zeroized after use.
-- Terminal worker copies of Host password, Key private key, and passphrase are zeroized after the connect attempt; form/secret input copies and lock-flow password copies are zeroized on drop.
-- Core dumps remain disabled at process startup; clipboard payloads are never logged.
+- Vault data and worker clones zeroize secret strings/keys on drop; Host/SshKeyRecord own their drop zeroization; Terminal Selection, Backup Code copy payloads, clipboard worker payloads, and paste-read event payloads use zeroizing wrappers.
+- Terminal and Tunnel worker copies of Host password, Key private key, and passphrase are dropped/zeroized immediately after the connect attempt; form/secret input copies, lock-flow password copies, and replaced Host passwords are zeroized on drop/overwrite.
+- Core dumps remain disabled at process startup; clipboard payloads are never logged; paste-read events use a zeroizing result wrapper.
+- Verification: `vault_key_mlock_failure_fails_closed`, clipboard redaction/error tests, and `docs/specs/0020-secret-handling.md`; zeroization itself is reviewed in code because it is not observable at the public seam.
 
 ### Storage and corruption
 - Vault writes use a unique same-directory `0600` temp file, `fsync` file, atomic rename, then parent-directory `fsync`; temp files are cleaned up on write or rename failure.
@@ -34,7 +35,8 @@ Scope: local Vault cryptography and key lifecycle, Host Key verification, in-mem
 
 ## Accepted Residual Risks
 - `mlock` protects the 32-byte **VaultKey** only; stack/internal copies owned by Rust dependencies, serde, and ssh-key/russh are best-effort and cannot be guaranteed by the application.
-- Active **File Transfer** and **Tunnel** tasks keep authenticated SSH handles and required secrets in memory while **Locked**; a running Tunnel may expose its bound network port without the Vault unlocked. Exiting the application stops them.
+- Active **File Transfer** and **Tunnel** tasks keep authenticated SSH handles and their internal session state in memory while **Locked** (application auth credentials are dropped after connect); a running Tunnel may expose its bound network port without the Vault unlocked. Exiting the application stops them.
+- Terminal input/paste byte buffers are handed to the SSH library for transmission after send and are then library-owned; zeroization outside app-owned buffers is best-effort.
 - OS clipboard contents live in external applications; Racktui clears them through available backends and uses a 2-minute auto-clear, but cannot guarantee a malicious or unavailable desktop clipboard honors clear requests.
 - Host Key verification does not implement OpenSSH host-certificate CA validation or proactive host-key rotation updates; unknown/changed keys require explicit user trust.
 - `disable_core_dumps` uses process `setrlimit`; a platform refusing the limit is outside Racktui's control.

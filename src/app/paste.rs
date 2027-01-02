@@ -107,11 +107,10 @@ impl App {
     pub(super) fn apply_paste(
         &mut self,
         target: PasteTarget,
-        result: Result<String, ClipboardReadError>,
+        result: Result<Zeroizing<String>, ClipboardReadError>,
     ) {
         match result {
             Ok(raw) => {
-                let raw = Zeroizing::new(raw);
                 let text = raw.trim_end_matches(['\r', '\n']);
                 match target {
                     PasteTarget::LockSecret => {

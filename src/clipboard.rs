@@ -341,7 +341,7 @@ pub enum ClipboardEvent {
     },
     Pasted {
         token: PasteToken,
-        result: Result<String, ClipboardReadError>,
+        result: Result<Zeroizing<String>, ClipboardReadError>,
     },
     Cleared,
 }
@@ -633,14 +633,14 @@ fn run_copy(
     }
 }
 
-fn read_first_available(shared: &Shared) -> Result<String, ClipboardReadError> {
+fn read_first_available(shared: &Shared) -> Result<Zeroizing<String>, ClipboardReadError> {
     for slot in &shared.slots {
         if !slot.backend.can_read() {
             continue;
         }
         let _read = slot.op_lock.read().unwrap_or_else(|e| e.into_inner());
         if let Ok(text) = slot.backend.read() {
-            return Ok(text);
+            return Ok(Zeroizing::new(text));
         }
     }
     Err(ClipboardReadError)
@@ -741,7 +741,7 @@ impl ClipboardService {
         CopyToken(op_gen)
     }
 
-    pub fn read(&self) -> Result<String, ClipboardReadError> {
+    pub fn read(&self) -> Result<Zeroizing<String>, ClipboardReadError> {
         read_first_available(&self.shared)
     }
 

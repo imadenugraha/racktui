@@ -19,7 +19,7 @@ run:
 	$(CARGO) run --locked
 
 test:
-	$(CARGO) test --locked
+	$(CARGO) test --locked --all-targets
 
 check:
 	$(CARGO) check --locked --all-targets
@@ -31,7 +31,7 @@ fmt-check:
 	$(CARGO) fmt --all -- --check
 
 clippy:
-	$(CARGO) clippy --locked --all-targets
+	$(CARGO) clippy --locked --all-targets -- -D warnings
 
 clean:
 	$(CARGO) clean

@@ -19,7 +19,7 @@ pub fn spawn_tunnel(
     tx: EventTx,
 ) -> AbortHandle {
     let join = tokio::spawn(async move {
-        let result = run_tunnel(&tunnel, &host, key, known, tx.clone()).await;
+        let result = run_tunnel(&tunnel, host, key, known, tx.clone()).await;
         if let Err(e) = result {
             let _ = tx.send(AppEvent::TunnelStatus {
                 id: tunnel.id.clone(),
@@ -33,7 +33,7 @@ pub fn spawn_tunnel(
 
 async fn run_tunnel(
     tunnel: &Tunnel,
-    host: &Host,
+    host: Host,
     key: Option<SshKeyRecord>,
     known: Vec<KnownHost>,
     tx: EventTx,
@@ -46,7 +46,9 @@ async fn run_tunnel(
     } else {
         None
     };
-    let handle = ssh::connect(host, key.as_ref(), &known, tx.clone(), remote_target).await?;
+    let handle = ssh::connect(&host, key.as_ref(), &known, tx.clone(), remote_target).await?;
+    drop(key);
+    drop(host);
     match tunnel.kind {
         TunnelKind::Remote => {
             let addr = if tunnel.bind_addr.is_empty() {

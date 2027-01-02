@@ -30,7 +30,7 @@ pub struct Unlocked {
 
 pub struct CodesUi {
     pub codes: Vec<String>,
-    pub next: Unlocked,
+    pub next: Option<Unlocked>,
     pub selected: usize,
     pub feedback: Option<(String, bool)>,
 }
@@ -39,9 +39,17 @@ impl CodesUi {
     pub fn new(codes: Vec<String>, next: Unlocked) -> Self {
         Self {
             codes,
-            next,
+            next: Some(next),
             selected: 0,
             feedback: None,
+        }
+    }
+}
+
+impl Drop for CodesUi {
+    fn drop(&mut self) {
+        for code in &mut self.codes {
+            code.zeroize();
         }
     }
 }

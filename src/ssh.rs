@@ -54,7 +54,7 @@ impl client::Handler for SshHandler {
         let trusted_fingerprint = self
             .known
             .iter()
-            .find(|k| k.address == self.address && k.port == self.port && k.key_type == key_type)
+            .find(|k| k.matches_endpoint(&self.address, self.port, &key_type))
             .map(|k| k.fingerprint.clone());
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self.app_tx.send(AppEvent::HostKeyPrompt {

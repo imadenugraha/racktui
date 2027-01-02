@@ -1,45 +1,8 @@
-use std::fs;
+use crate::support::{assert_actions_pinned, read_repo_file, repo_root};
 use std::path::PathBuf;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
 
 fn repo_path(relative: &str) -> PathBuf {
     repo_root().join(relative)
-}
-
-fn read_repo_file(relative: &str) -> String {
-    let path = repo_path(relative);
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-}
-
-fn assert_actions_pinned(workflow: &str, minimum: usize) {
-    let mut uses_refs = Vec::new();
-    for line in workflow.lines() {
-        let trimmed = line.trim();
-        let rest = trimmed
-            .strip_prefix("- uses:")
-            .or_else(|| trimmed.strip_prefix("uses:"));
-        if let Some(rest) = rest {
-            let reference = rest.split('#').next().unwrap().trim();
-            uses_refs.push(reference.to_string());
-        }
-    }
-    assert!(
-        uses_refs.len() >= minimum,
-        "expected at least {minimum} pinned action references, found {uses_refs:?}"
-    );
-    for reference in uses_refs {
-        let (_, pin) = reference
-            .split_once('@')
-            .unwrap_or_else(|| panic!("action reference is not pinned: {reference}"));
-        assert_eq!(pin.len(), 40, "action pin is not a full SHA: {reference}");
-        assert!(
-            pin.chars().all(|character| character.is_ascii_hexdigit()),
-            "action pin is not hex: {reference}"
-        );
-    }
 }
 
 #[test]
@@ -183,7 +146,7 @@ fn ci_workflow_runs_fmt_clippy_and_tests_on_pinned_rust() {
         "runs-on: ubuntu-latest",
         "timeout-minutes:",
         "persist-credentials: false",
-        "rustup toolchain install 1.89.0 --profile minimal --no-self-update",
+        "rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy --no-self-update",
         "rustup default 1.89.0",
         "cargo fmt --all -- --check",
         "cargo clippy --locked --all-targets -- -D warnings",

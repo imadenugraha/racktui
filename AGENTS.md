@@ -118,6 +118,7 @@ This project MUST use [Semantic Versioning 2.0.0](https://semver.org/) for every
    - MINOR (`X.Y.0`): backward-compatible new functionality.
    - PATCH (`X.Y.Z`): backward-compatible bug fixes and documentation/tooling corrections.
    - While still in `0.y.z` initial development, treat new functionality or breaking changes as a MINOR bump (`0.(y+1).0`) and backward-compatible fixes as a PATCH bump (`0.y.(z+1)`). Do not reset or reuse an existing version.
+   - Graduating `0.y.z` to `1.0.0` requires explicit user approval, an ADR recording the compatibility commitment and deferred scope, and a matching changelog entry.
 3. **All changes after version `0.1.0` MUST be recorded in `CHANGELOG.md`.** No change is complete until its changelog entry exists. Include feature, fix, security, packaging, documentation, and repository-governance changes.
 4. **Changelog format:** keep the newest version at the top. Each version section has an ISO date (`YYYY-MM-DD`) and categorized bullets such as `Added`, `Changed`, `Fixed`, `Removed`, `Security`, and `Documentation`. Mention user-visible behavior and any notable internal/tooling changes. Do not rewrite released changelog history except to correct factual errors.
 5. **Release tags:** tags use `v<version>` and MUST exactly match `Cargo.toml` (for example `v1.0.0` for version `1.0.0`). The GitHub Release workflow enforces this match before building/publishing.

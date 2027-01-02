@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use racktui::crypto::{
     BACKUP_CODE_COUNT, Envelope, MIN_PASSWORD_LEN, create_export, create_vault,
@@ -13,6 +15,48 @@ fn sample_data() -> VaultData {
     data.hosts.push(host);
     data.folders.push(Folder::new("prod".into(), None));
     data
+}
+
+#[test]
+fn vault_key_mlock_failure_helper() {
+    if std::env::var_os("RACKTUI_TEST_MLOCK_FAIL").is_none() || unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) },
+        0,
+        "setrlimit RLIMIT_MEMLOCK failed"
+    );
+    let data = VaultData::default();
+    match create_vault(&data, "correct horse battery") {
+        Ok(_) => panic!("create_vault must fail closed when mlock fails"),
+        Err(error) => assert!(
+            format!("{error:#}").contains("mlock"),
+            "expected mlock error, got: {error:#}"
+        ),
+    }
+}
+
+#[test]
+fn vault_key_mlock_failure_fails_closed() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let status = Command::new(exe)
+        .args([
+            "--exact",
+            "vault_spec::vault_key_mlock_failure_helper",
+            "--nocapture",
+        ])
+        .env("RACKTUI_TEST_MLOCK_FAIL", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "mlock failure helper failed: {status}");
 }
 
 #[test]

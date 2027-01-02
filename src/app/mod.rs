@@ -57,12 +57,17 @@ struct PendingCopy {
     target: CopyTarget,
 }
 
+pub(crate) enum DetachedMessage {
+    Status(String),
+    Error(String),
+}
+
 #[derive(Default)]
 pub(crate) struct DetachedRuntime {
     pub(crate) transfer: Option<TransferState>,
     pub(crate) tunnels: HashMap<String, RunningTunnel>,
     pub(crate) tunnel_notes: HashMap<String, String>,
-    pub(crate) messages: VecDeque<(bool, String)>,
+    pub(crate) messages: VecDeque<DetachedMessage>,
 }
 
 pub struct App {
@@ -100,23 +105,16 @@ impl App {
             .values()
             .filter(|tunnel| tunnel.active)
             .count();
-        let mut parts = Vec::new();
-        if transfers > 0 {
-            parts.push(format!(
-                "{transfers} {}",
-                if transfers == 1 {
-                    "transfer"
-                } else {
-                    "transfers"
-                }
-            ));
-        }
-        if tunnels > 0 {
-            parts.push(format!(
-                "{tunnels} {}",
-                if tunnels == 1 { "tunnel" } else { "tunnels" }
-            ));
-        }
+        let count = |n: usize, singular: &str, plural: &str| {
+            (n > 0).then(|| format!("{n} {}", if n == 1 { singular } else { plural }))
+        };
+        let parts: Vec<String> = [
+            count(transfers, "transfer", "transfers"),
+            count(tunnels, "tunnel", "tunnels"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!parts.is_empty()).then(|| format!("background active: {}", parts.join(" · ")))
     }
 }

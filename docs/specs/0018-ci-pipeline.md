@@ -11,7 +11,7 @@ Pull requests and pushes to `master` do not run the documented format, lint, and
 
 ## Acceptance Criteria
 - **CI-1**: `.github/workflows/ci.yml` runs on `pull_request`, pushes to `master`, and `workflow_dispatch`, with `contents: read`, concurrency cancellation, `ubuntu-latest`, a bounded timeout, `persist-credentials: false`, and no `pull_request_target`, secrets, or write permissions.
-- **CI-2**: The CI workflow installs Rust 1.89.0 (`rustup toolchain install 1.89.0 --profile minimal --no-self-update`, then `rustup default 1.89.0`) and prints the active `rustc` and `cargo` versions.
+- **CI-2**: The CI workflow installs Rust 1.89.0 with `rustfmt` and `clippy` components (`rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy --no-self-update`, then `rustup default 1.89.0`) and prints the active `rustc` and `cargo` versions.
 - **CI-3**: The CI workflow runs `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets`.
 - **CI-4**: Every action used in `ci.yml` is pinned to a full commit SHA, and `ci.yml` does not invoke `cargo deny` or the security workflow.
 - **CI-5**: `docs/specs/README.md` states that specs are written first, requirement IDs and Test Mapping are mandatory, process-level seams are allowed for CI/packaging/workflow specs, and Given/When/Then scenarios are optional; 0007 and 0018 are indexed without renumbering existing specs.

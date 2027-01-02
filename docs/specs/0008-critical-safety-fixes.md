@@ -23,8 +23,8 @@ Make security-critical lock, Vault replacement, host-key trust, and export flows
 - **Then** the action is not confirmed; only `y`/`Y` confirms.
 
 ### CSF-3: host-key mismatch comparison
-- **Given** a Known Host fingerprint already exists for the address and port
-- **When** a different server key triggers a mismatch prompt
+- **Given** a Known Host fingerprint already exists for the address, port, and key type
+- **When** a different server key of the same key type triggers a mismatch prompt
 - **Then** the modal shows both trusted and new fingerprints and saving trust requires a live accepted reply.
 
 ### CSF-4: explicit GitHub theme readability
@@ -47,7 +47,7 @@ Make security-critical lock, Vault replacement, host-key trust, and export flows
 - `change_password_overlay_buttons_show_shortcuts` (`tests/specs/critical_safety_spec.rs`) — CSF-1
 - `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/specs/critical_safety_spec.rs`) — CSF-2
 - `import_requires_replacement_confirmation_and_backs_up_first` (`tests/specs/critical_safety_spec.rs`) — CSF-2, CSF-5
-- `host_key_mismatch_prompt_carries_trusted_fingerprint` (`tests/specs/ssh_boundary_spec.rs`) — CSF-3
+- `unknown_host_key_prompt_accept_reject_and_known_host` (`tests/specs/ssh_boundary_spec.rs`) — CSF-3
 - `enter_rejects_delete_and_host_key_trust_while_y_confirms` (`tests/specs/critical_safety_spec.rs`) — CSF-3
 - `github_dark_theme_renders_explicit_dark_palette` (`tests/specs/critical_safety_spec.rs`) — CSF-4
 - `github_white_theme_renders_light_palette` (`tests/specs/critical_safety_spec.rs`) — CSF-4

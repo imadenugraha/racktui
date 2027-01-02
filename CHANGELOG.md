@@ -22,7 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- Zeroized app-owned secret copies (Vault plaintext buffers, KEK/DEK temporaries, model/form/lock-flow passwords, clipboard workers, paste buffers, terminal connect clones).
+- Zeroized app-owned secret copies (Vault plaintext buffers, KEK/DEK temporaries, model/form/lock-flow passwords, clipboard workers/read payloads, paste-read results, copy payloads, terminal/tunnel connect clones).
 - `VaultKey` memory locking now fails closed when `mlock` fails instead of silently degrading.
 - Vault writes use a unique same-directory temp file, file fsync, atomic rename, parent-directory fsync, and temp cleanup on failure; corrupted or unsupported-version Vault bytes fail clearly without overwriting the file.
 - Envelope parsing rejects duplicate and out-of-range Backup Code wrap IDs.
@@ -36,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Documentation
 
 - Updated `README.md`, `racktui.1`, `AGENTS.md`, `GLOSSARY.md`, `PRODUCT.md`, `DESIGN.md`, `docs/security-advisory.md`, and capability specs for lock boundaries, known-host key types, storage/secret handling, cargo-deny, CI, compact specs, and test layout.
+- Added `docs/adr/0004-v1-release-with-p2-deferred.md` recording explicit approval for the 1.0.0 release with P2 deferred, and `docs/specs/0020-secret-handling.md`.
 - Filled the Apache-2.0 `LICENSE` copyright placeholder.
 
 ## [0.2.0] - 2026-12-31

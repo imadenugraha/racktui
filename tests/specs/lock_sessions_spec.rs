@@ -2,11 +2,12 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::support::NoClipboard;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use racktui::app::{ActiveTransfer, App, Mode, RunningTunnel, TerminalTab, Unlocked};
-use racktui::clipboard::{ClipboardBackend, ClipboardService, SystemClock};
+use racktui::app::{ActiveTransfer, App, HostKeyModal, Mode, RunningTunnel, TerminalTab, Unlocked};
+use racktui::clipboard::{ClipboardService, SystemClock};
 use racktui::crypto::create_vault;
 use racktui::model::VaultData;
 use racktui::storage::{Config, Paths, write_private};
@@ -14,22 +15,6 @@ use racktui::ui_events::{AppEvent, TerminalCmd};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::mpsc;
-
-struct FakeClipboard;
-
-impl ClipboardBackend for FakeClipboard {
-    fn is_available(&self) -> bool {
-        false
-    }
-
-    fn write(&self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 struct TestDir {
     path: PathBuf,
@@ -73,9 +58,8 @@ fn vault_bytes() -> Vec<u8> {
 
 fn make_app(dir: &TestDir) -> App {
     write_private(&dir.paths().vault(), &vault_bytes()).unwrap();
-    let service =
-        ClipboardService::new(vec![Arc::new(FakeClipboard)], Box::new(SystemClock::new()))
-            .with_timeout(Duration::from_millis(100));
+    let service = ClipboardService::new(vec![Arc::new(NoClipboard)], Box::new(SystemClock::new()))
+        .with_timeout(Duration::from_millis(100));
     let (tx, _rx) = mpsc::unbounded_channel();
     App::with_clipboard(
         dir.paths(),
@@ -139,9 +123,17 @@ async fn lock_cancels_terminal_and_pending_connects_but_keeps_active_transfer_an
     let dir = TestDir::new("detach");
     let mut app = make_app(&dir);
     unlock_into(&mut app);
+    let server = crate::support::FakeServer::start().await.unwrap();
 
-    let pending_terminal = tokio::spawn(std::future::pending::<()>());
-    let pending_terminal_abort = pending_terminal.abort_handle();
+    let (cmd_tx, terminal_abort) = racktui::ssh::spawn_terminal(
+        1,
+        server.host("secret"),
+        None,
+        vec![server.known_host()],
+        app.tx.clone(),
+        80,
+        24,
+    );
     let pending_sftp = tokio::spawn(std::future::pending::<()>());
     let pending_sftp_abort = pending_sftp.abort_handle();
     let active_tunnel = tokio::spawn(std::future::pending::<()>());
@@ -149,15 +141,36 @@ async fn lock_cancels_terminal_and_pending_connects_but_keeps_active_transfer_an
     let pending_tunnel = tokio::spawn(std::future::pending::<()>());
     let pending_tunnel_abort = pending_tunnel.abort_handle();
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut rx_tab;
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     {
         let Mode::Main(main) = &mut app.mode else {
             panic!("expected main");
         };
-        let (mut tab, rx) = terminal_tab(1);
-        rx_tab = rx;
-        tab.abort = Some(pending_terminal_abort.clone());
-        main.tabs.push(tab);
+        main.pending_prompts.push_back(HostKeyModal {
+            host_label: "pending".into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:pending".into(),
+            trusted_fingerprint: None,
+            mismatch: false,
+            reply: Some(reply_tx),
+        });
+        let parser = vt100::Parser::new(
+            NonZeroU16::new(24).unwrap(),
+            NonZeroU16::new(80).unwrap(),
+            200,
+        );
+        main.tabs.push(TerminalTab {
+            id: 1,
+            title: "tab".into(),
+            cmd_tx: Some(cmd_tx),
+            abort: Some(terminal_abort.clone()),
+            parser,
+            status: String::new(),
+            error: None,
+            closed: false,
+        });
         main.next_tab_id = 2;
         main.transfer.session_id = 5;
         main.transfer.host_id = Some("host-1".into());
@@ -191,10 +204,13 @@ async fn lock_cancels_terminal_and_pending_connects_but_keeps_active_transfer_an
     tokio::task::yield_now().await;
 
     assert!(matches!(app.mode, Mode::Lock(_)));
-    assert!(matches!(rx_tab.try_recv(), Ok(TerminalCmd::Close)));
     assert!(
-        pending_terminal_abort.is_finished(),
-        "terminal task must be cancelled on lock"
+        !reply_rx.await.unwrap_or(false),
+        "pending Host Key prompt must be rejected on lock"
+    );
+    assert!(
+        terminal_abort.is_finished(),
+        "terminal worker must be cancelled on lock"
     );
     assert!(
         pending_sftp_abort.is_finished(),
@@ -292,6 +308,100 @@ async fn detached_transfer_and_tunnel_events_replay_after_unlock_and_lock_screen
 
     active_tunnel.abort();
     app.shutdown();
+}
+
+#[tokio::test]
+async fn auto_lock_keeps_detached_work_and_replays_error_events() {
+    let dir = TestDir::new("auto-lock");
+    let mut app = make_app(&dir);
+    app.config.auto_lock_secs = 1;
+    unlock_into(&mut app);
+    let active_tunnel = tokio::spawn(std::future::pending::<()>());
+    let active_tunnel_abort = active_tunnel.abort_handle();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let Mode::Main(main) = &mut app.mode else {
+            panic!("expected main");
+        };
+        main.last_activity = Instant::now() - Duration::from_secs(2);
+        main.transfer.session_id = 3;
+        main.transfer.host_id = Some("host-1".into());
+        main.transfer.host_label = "host-1".into();
+        main.transfer.active = Some(ActiveTransfer {
+            label: "download /remote/file".into(),
+            bytes: 0,
+            total: 100,
+            cancel,
+        });
+        main.running_tunnels.insert(
+            "tunnel-1".into(),
+            RunningTunnel {
+                abort: active_tunnel_abort.clone(),
+                message: "running".into(),
+                active: true,
+            },
+        );
+    }
+    app.on_tick();
+    assert!(matches!(app.mode, Mode::Lock(_)));
+    assert_eq!(
+        app.detached_background_summary().as_deref(),
+        Some("background active: 1 transfer · 1 tunnel")
+    );
+
+    app.handle_event(AppEvent::TransferDone {
+        session_id: 3,
+        ok: false,
+        message: "timeout".into(),
+    });
+    unlock_into(&mut app);
+    {
+        let Mode::Main(main) = &app.mode else {
+            panic!("expected main after auto-lock");
+        };
+        assert!(main.transfer.active.is_none());
+        assert!(main.status_error);
+        assert!(
+            main.status.contains("transfer failed: timeout"),
+            "status: {}",
+            main.status
+        );
+        assert!(main.running_tunnels.contains_key("tunnel-1"));
+    }
+
+    {
+        let Mode::Main(main) = &mut app.mode else {
+            panic!("expected main");
+        };
+        main.last_activity = Instant::now() - Duration::from_secs(2);
+    }
+    app.on_tick();
+    assert!(matches!(app.mode, Mode::Lock(_)));
+    app.handle_event(AppEvent::TunnelStatus {
+        id: "tunnel-1".into(),
+        running: false,
+        message: "boom".into(),
+    });
+    unlock_into(&mut app);
+    let Mode::Main(main) = &app.mode else {
+        panic!("expected main after second auto-lock");
+    };
+    assert!(main.running_tunnels.is_empty());
+    assert_eq!(
+        main.tunnel_notes.get("tunnel-1").map(String::as_str),
+        Some("boom")
+    );
+    assert!(main.status_error);
+    assert!(
+        main.status.contains("tunnel error: boom"),
+        "status: {}",
+        main.status
+    );
+
+    active_tunnel_abort.abort();
+    app.shutdown();
+    tokio::task::yield_now().await;
+    assert!(active_tunnel.is_finished());
 }
 
 #[tokio::test]

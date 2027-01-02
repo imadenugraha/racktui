@@ -15,6 +15,7 @@ use racktui::crypto::create_vault;
 use racktui::model::{Host, SshKeyRecord, VaultData};
 use racktui::storage::{Config, Paths};
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 fn backend(backend: &Arc<FakeBackend>) -> Arc<dyn ClipboardBackend> {
     backend.clone()
@@ -94,7 +95,7 @@ fn clipboard_read_returns_first_available_backend_content() {
     let filled = FakeBackend::available();
     filled.set_content(Some("pasted-secret"));
     let service = make_service(vec![backend(&empty), backend(&filled)], &clock);
-    assert_eq!(service.read().unwrap(), "pasted-secret");
+    assert_eq!(service.read().unwrap().as_str(), "pasted-secret");
 
     let none = make_service(vec![backend(&empty)], &clock);
     assert!(none.read().is_err());
@@ -109,13 +110,13 @@ fn pasted_event_debug_redacts_payload() {
     let token = service.read_async();
     match wait_for_paste_event(&service, token) {
         ClipboardEvent::Pasted { result, .. } => {
-            assert_eq!(result.unwrap(), "pasted-secret-789");
+            assert_eq!(result.unwrap().as_str(), "pasted-secret-789");
         }
         other => panic!("expected pasted event, got {other:?}"),
     }
     let event = ClipboardEvent::Pasted {
         token,
-        result: Ok("pasted-secret-789".into()),
+        result: Ok(Zeroizing::new("pasted-secret-789".to_string())),
     };
     let debug = format!("{event:?}");
     assert!(debug.contains("redacted"));
@@ -133,7 +134,7 @@ fn clipboard_read_async_returns_first_available_backend_content() {
     match wait_for_paste_event(&service, token) {
         ClipboardEvent::Pasted { token: id, result } => {
             assert_eq!(id, token);
-            assert_eq!(result.unwrap(), "pasted-secret");
+            assert_eq!(result.unwrap().as_str(), "pasted-secret");
         }
         other => panic!("expected paste result, got {other:?}"),
     }
@@ -174,7 +175,7 @@ fn clipboard_read_async_does_not_block_caller_and_flush_waits() {
     match event {
         ClipboardEvent::Pasted { token: id, result } => {
             assert_eq!(id, token);
-            assert_eq!(result.unwrap(), "pasted-secret");
+            assert_eq!(result.unwrap().as_str(), "pasted-secret");
         }
         other => panic!("expected paste result, got {other:?}"),
     }

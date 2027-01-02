@@ -56,6 +56,7 @@ Problem, Constraints, Acceptance Criteria, Test Mapping (typically 1–2 pages).
 - [0017-terminal-selection.md](0017-terminal-selection.md) — mouse drag Terminal Selection, copy lifecycle, bracketed paste forwarding
 - [0018-ci-pipeline.md](0018-ci-pipeline.md) — GitHub Actions CI for fmt, Clippy, tests on Rust 1.89.0 and compact spec docs
 - [0019-lock-session-boundaries.md](0019-lock-session-boundaries.md) — lock cancels terminals/pending connects but keeps active File Transfer and Tunnel running until unlock or exit
+- [0020-secret-handling.md](0020-secret-handling.md) — fail-closed Vault key memory lock, zeroized secret buffers, redacted paste payloads
 
 ## Adding a change
 

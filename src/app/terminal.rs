@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use zeroize::Zeroizing;
 
 use crate::ui_events::TerminalCmd;
 
@@ -216,7 +217,7 @@ impl App {
                     None
                 } else {
                     main.terminal_selection = Some(selection);
-                    Some(text)
+                    Some(Zeroizing::new(text))
                 }
             }
         };

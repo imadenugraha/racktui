@@ -60,10 +60,19 @@ impl App {
                     "agent" => AuthMethod::Agent,
                     _ => AuthMethod::Key,
                 };
+                if label.is_empty() {
+                    bail!("label is required");
+                }
+                if address.is_empty() {
+                    bail!("address is required");
+                }
+                if user.is_empty() {
+                    bail!("user is required");
+                }
                 let password = if form.value(5).is_empty() {
                     None
                 } else {
-                    Some(form.value(5).to_string())
+                    Some(Zeroizing::new(form.value(5).to_string()))
                 };
                 let key_id = if val(6).is_empty() {
                     None
@@ -76,15 +85,6 @@ impl App {
                     Some(val(7))
                 };
                 let tags = parse_tags(&val(8));
-                if label.is_empty() {
-                    bail!("label is required");
-                }
-                if address.is_empty() {
-                    bail!("address is required");
-                }
-                if user.is_empty() {
-                    bail!("user is required");
-                }
                 let Mode::Main(main) = &mut self.mode else {
                     bail!("not unlocked")
                 };
@@ -100,7 +100,10 @@ impl App {
                     host.port = port;
                     host.user = user;
                     host.auth = auth;
-                    host.password = password;
+                    if let Some(mut old) = host.password.take() {
+                        old.zeroize();
+                    }
+                    host.password = password.map(|password| password.to_string());
                     host.key_id = key_id;
                     host.folder_id = folder_id;
                     host.tags = tags;
@@ -119,7 +122,7 @@ impl App {
                     host.port = port;
                     host.user = user;
                     host.auth = auth;
-                    host.password = password;
+                    host.password = password.map(|password| password.to_string());
                     host.key_id = key_id;
                     host.folder_id = folder_id.clone();
                     host.tags = tags;

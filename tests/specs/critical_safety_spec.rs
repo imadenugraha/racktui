@@ -459,7 +459,11 @@ fn import_requires_replacement_confirmation_and_backs_up_first() {
     press(&mut app, KeyCode::Char('y'));
     match &app.mode {
         Mode::ShowCodes(codes) => {
-            let status = codes.next.status.as_deref().unwrap_or("");
+            let status = codes
+                .next
+                .as_ref()
+                .and_then(|next| next.status.as_deref())
+                .unwrap_or("");
             assert!(status.contains("backed up"));
             assert!(status.contains("rollback"));
         }
